@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-27
 
 - Resolve the daily report store through Laravel's container. Default to the database independently of the cache store.
 - Skip redundant insert attempts on existing PostgreSQL days and preserve SQLite write locking.
