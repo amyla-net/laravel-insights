@@ -1,0 +1,15 @@
+/vendor/
+/composer.lock
+/.phpunit.cache/
+/.phpunit.result.cache
+/.env
+/.env.*
+/.idea/
+/.vscode/
+*.log
+*.sqlite
+.DS_Store
+/auth.json
+/*.zip
+/*.tar
+/*.tar.gz

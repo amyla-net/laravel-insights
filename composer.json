@@ -1,0 +1,69 @@
+{
+    "name": "amyla/laravel-insights",
+    "description": "Collect allowlisted Laravel page views and confirmed contacts as daily aggregates for an Amyla Insights v1 receiver.",
+    "type": "library",
+    "license": "MIT",
+    "keywords": ["laravel", "analytics", "middleware", "privacy", "aggregates"],
+    "support": {
+        "issues": "https://github.com/amyla-net/laravel-insights/issues",
+        "source": "https://github.com/amyla-net/laravel-insights"
+    },
+    "require": {
+        "php": "^8.4",
+        "guzzlehttp/guzzle": "^7.9",
+        "illuminate/console": "^12.0",
+        "illuminate/database": "^12.0",
+        "illuminate/http": "^12.66",
+        "illuminate/support": "^12.0",
+        "ramsey/uuid": "^4.7",
+        "vlucas/phpdotenv": "^5.6"
+    },
+    "require-dev": {
+        "laravel/pint": "^1.25",
+        "orchestra/testbench": "^10.0",
+        "phpunit/phpunit": "^12.5 || ^13.0"
+    },
+    "archive": {
+        "exclude": [
+            "/*",
+            "/.*",
+            "!/composer.json",
+            "!/LICENSE",
+            "!/README.md",
+            "!/CHANGELOG.md",
+            "!/docs/operations.md",
+            "!/config/insights.php",
+            "!/database/migrations/*.php",
+            "!/src/*.php",
+            "!/src/Console/*.php",
+            "!/src/Http/Middleware/*.php"
+        ]
+    },
+    "autoload": {
+        "psr-4": {
+            "Amyla\\Insights\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Amyla\\Insights\\InsightsServiceProvider"
+            ]
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "test:postgres": "phpunit tests/Integration/PostgresTest.php",
+        "test:lab": "phpunit tests/Integration/RustLabTest.php",
+        "lint": "pint --test"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": false
+    }
+}

@@ -1,0 +1,153 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Amyla\Insights;
+
+use Dotenv\Dotenv;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\RepositoryBuilder;
+use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Http;
+use Throwable;
+
+final class Transport
+{
+    private const LIVE_TOKEN = 'AMYLA_INSIGHTS_LIVE_TOKEN';
+
+    public function ready(): bool
+    {
+        return $this->destination() !== null;
+    }
+
+    /** @param  array<string, mixed>  $payload */
+    public function send(array $payload): Delivery
+    {
+        $destination = $this->destination();
+        if ($destination === null) {
+            return Delivery::Unavailable;
+        }
+
+        try {
+            if (! Contract::valid($payload)) {
+                return Delivery::Rejected;
+            }
+
+            // Even a day with no page views needs five JSON objects, never lists.
+            foreach (Contract::DIMENSIONS as $dimension) {
+                $payload[$dimension] = (object) $payload[$dimension];
+            }
+            $body = json_encode($payload, JSON_THROW_ON_ERROR);
+            if (strlen($body) > 16_384) {
+                return Delivery::Rejected;
+            }
+        } catch (Throwable) {
+            return Delivery::Rejected;
+        }
+
+        try {
+            $live = $destination['live'];
+            $request = $live
+                ? app(LiveHttp::class)->createPendingRequest()
+                : Http::withoutGlobalConfiguration(static fn () => Http::createPendingRequest());
+            $response = $request->acceptJson()
+                ->withToken($destination['token'])
+                ->withBody($body, 'application/json')
+                ->withOptions(['proxy' => '', 'debug' => false, 'verify' => true])
+                ->withoutRedirecting()
+                // Allow Laravel Cloud to wake up. The outbox schedules any retry.
+                ->connectTimeout($live ? 5 : 1)
+                ->timeout($live ? 30 : 3)
+                ->post($destination['url']);
+
+            return $this->outcome($response);
+        } catch (Throwable) {
+            // The receiver may have committed. Keep exception text and credentials out of the outbox.
+            return Delivery::Retry;
+        }
+    }
+
+    /** @return array{url: string, token: string, live: bool}|null */
+    private function destination(): ?array
+    {
+        if (! Insights::enabled() || config('insights.send_enabled') !== true) {
+            return null;
+        }
+
+        $path = '/api/v1/apps/'.Contract::project().'/analytics/daily';
+        $origin = config('insights.origin');
+        if (app()->isProduction()) {
+            if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()
+                || ! is_string($origin) || $origin !== config('insights.live_origin')
+                || ! str_starts_with($origin, 'https://') || ! Contract::domain(substr($origin, 8))) {
+                return null;
+            }
+
+            $token = $this->liveToken();
+            if (! is_string($token) || ! preg_match('/\Aweb_prd_[0-9a-f]{64}\z/', $token)) {
+                return null;
+            }
+
+            return ['url' => $origin.$path, 'token' => $token, 'live' => true];
+        }
+
+        $token = config('insights.token');
+        if (! is_string($origin) || ! preg_match('~\Ahttps?://127\.0\.0\.1(?::([1-9][0-9]{0,4}))?\z~', $origin, $parts)
+            || (int) ($parts[1] ?? 0) > 65535
+            || ! is_string($token) || ! preg_match('/\Aweb_[0-9a-f]{64}\z/', $token)) {
+            return null;
+        }
+
+        return ['url' => $origin.$path, 'token' => $token, 'live' => false];
+    }
+
+    private function liveToken(): ?string
+    {
+        $token = getenv(self::LIVE_TOKEN, true);
+        if ($token !== false) {
+            return $token;
+        }
+
+        // Laravel Cloud PHP writes .env. With config:cache Artisan skips it.
+        // Read only the CLI credential into a private, non-global repository.
+        try {
+            $repository = RepositoryBuilder::createWithNoAdapters()
+                ->addAdapter(ArrayAdapter::class)
+                ->allowList([self::LIVE_TOKEN])
+                ->make();
+            $values = Dotenv::create($repository, app()->environmentPath(), app()->environmentFile())->safeLoad();
+
+            return $values[self::LIVE_TOKEN] ?? null;
+        } catch (Throwable) {
+            // A parser exception can contain arbitrary lines of the environment file.
+            return null;
+        }
+    }
+
+    private function outcome(Response $response): Delivery
+    {
+        if ($response->status() === 409) {
+            return Delivery::Conflict;
+        }
+
+        if ($response->serverError() || in_array($response->status(), [408, 429], true)) {
+            return Delivery::Retry;
+        }
+
+        if (! $response->successful()) {
+            return Delivery::Rejected;
+        }
+
+        // Only a v1 acknowledgement can mark a revision as delivered.
+        $mediaType = trim(explode(';', $response->header('Content-Type'), 2)[0]);
+        if (! $response->ok() || strtolower($mediaType) !== 'application/json') {
+            return Delivery::Retry;
+        }
+
+        return match ($response->json()) {
+            ['status' => 'accepted'] => Delivery::Accepted,
+            ['status' => 'duplicate'] => Delivery::Duplicate,
+            default => Delivery::Retry,
+        };
+    }
+}

@@ -1,0 +1,19 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests;
+
+abstract class DatabaseTestCase extends TestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $migration = require __DIR__.'/../database/migrations/2026_12_26_000001_create_amyla_insights_days_table.php';
+        $migration->up();
+        $scope = require __DIR__.'/../database/migrations/2026_12_26_000002_scope_amyla_insights_days_by_project.php';
+        $scope->up();
+        config(['insights.enabled' => true, 'insights.send_enabled' => false]);
+    }
+}

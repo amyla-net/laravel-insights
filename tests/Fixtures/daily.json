@@ -1,0 +1,13 @@
+{
+    "schema_version": 1,
+    "revision": 1,
+    "site": "example.org",
+    "date": "2026-12-26",
+    "views": 3,
+    "contacts": 1,
+    "pages": { "home": 2, "contact": 1 },
+    "referrers": { "direct": 3 },
+    "countries": { "DE": 3 },
+    "devices": { "mobile": 3 },
+    "browsers": { "safari": 3 }
+}

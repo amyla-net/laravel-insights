@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit bootstrap="vendor/autoload.php" colors="true" cacheDirectory=".phpunit.cache"
+         failOnWarning="true" failOnRisky="true">
+    <testsuites>
+        <testsuite name="Package">
+            <directory>tests/Feature</directory>
+        </testsuite>
+    </testsuites>
+    <php>
+        <env name="APP_ENV" value="testing" force="true"/>
+        <env name="DB_CONNECTION" value="testing" force="true"/>
+        <env name="AMYLA_INSIGHTS_ENABLED" value="false" force="true"/>
+        <env name="AMYLA_INSIGHTS_LIVE_ENABLED" value="(false)" force="true"/>
+        <env name="AMYLA_INSIGHTS_SEND_ENABLED" value="false" force="true"/>
+    </php>
+</phpunit>

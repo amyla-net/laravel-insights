@@ -1,0 +1,224 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Amyla\Insights;
+
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use LogicException;
+
+/** @internal One durable outbound snapshot per environment, project, site and UTC day. */
+final class DatabaseDailyReports implements DailyReports
+{
+    private function rows(): Builder
+    {
+        if (! Insights::storageAllowed()) {
+            throw new LogicException('Amyla Insights storage is disabled in this environment.');
+        }
+
+        return DB::table('amyla_insights_days')->useWritePdo()
+            ->where('environment', app()->environment())->where('project', Contract::project());
+    }
+
+    private function row(string $site, string $day): Builder
+    {
+        return $this->rows()->where('site', $site)->where('day', $day);
+    }
+
+    private function blank(): array
+    {
+        return ['views' => 0, 'contacts' => 0] + array_fill_keys(Contract::DIMENSIONS, []);
+    }
+
+    private function insert(string $site, string $day, array $totals): bool
+    {
+        return $this->rows()->insertOrIgnore([
+            'environment' => app()->environment(),
+            'project' => Contract::project(),
+            'site' => $site,
+            'day' => $day,
+            'totals' => json_encode($totals, JSON_THROW_ON_ERROR),
+            'revision' => 1,
+        ]) === 1;
+    }
+
+    private function payload(string $site, string $day, int $revision, array $totals): array
+    {
+        // Never allow stored JSON to replace contract metadata.
+        return [
+            'schema_version' => 1,
+            'revision' => $revision,
+            'site' => $site,
+            'date' => $day,
+            'views' => $totals['views'] ?? null,
+            'contacts' => $totals['contacts'] ?? null,
+            ...array_intersect_key($totals, array_flip(Contract::DIMENSIONS)),
+        ];
+    }
+
+    private function increment(array $totals, ?array $dimensions): array
+    {
+        if ($dimensions === null) {
+            $totals['contacts']++;
+        } else {
+            $totals['views']++;
+            foreach ($dimensions as $key => $bucket) {
+                $totals[$key][$bucket] = ($totals[$key][$bucket] ?? 0) + 1;
+            }
+        }
+
+        return $totals;
+    }
+
+    /** A null breakdown is one explicitly confirmed contact. */
+    public function record(string $site, string $day, ?array $dimensions = null): void
+    {
+        if (! Insights::enabled()) {
+            return;
+        }
+        if ($dimensions !== null && array_diff_key($dimensions, array_flip(Contract::DIMENSIONS))) {
+            throw new InvalidArgumentException('Unknown breakdown.');
+        }
+        $first = $this->increment($this->blank(), $dimensions);
+        if (! Contract::valid($this->payload($site, $day, 1, $first))) {
+            throw new InvalidArgumentException('Invalid counter.');
+        }
+
+        DB::transaction(function () use ($site, $day, $first, $dimensions): void {
+            $query = $this->row($site, $day);
+            $locked = (clone $query)->select(['totals', 'revision'])->lockForUpdate();
+            // SQLite ignores FOR UPDATE. Write first to avoid upgrading a shared read lock under contention.
+            $row = $query->getConnection()->getDriverName() === 'sqlite' ? null : $locked->first();
+            if ($row === null) {
+                if ($this->insert($site, $day, $first)) {
+                    return;
+                }
+
+                // The unique key also handles a competing writer creating this day after our first read.
+                $row = $locked->firstOrFail();
+            }
+
+            $totals = $this->increment(json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR), $dimensions);
+            $revision = $row->revision + 1;
+            if (! Contract::valid($this->payload($site, $day, $revision, $totals))) {
+                throw new LogicException('Invalid daily totals.');
+            }
+            $query->update(['totals' => json_encode($totals, JSON_THROW_ON_ERROR), 'revision' => $revision]);
+        }, attempts: 3);
+    }
+
+    public function markZero(string $site, string $day): bool
+    {
+        $totals = $this->blank();
+
+        return Insights::enabled() && Contract::valid($this->payload($site, $day, 1, $totals))
+            && $day < Date::today('UTC')->toDateString() && $this->insert($site, $day, $totals);
+    }
+
+    private function due(bool $completed): Builder
+    {
+        $through = Date::today('UTC');
+        if ($completed) {
+            $through = $through->subDay();
+        }
+
+        return $this->rows()->whereIn('site', Contract::sites())
+            ->whereBetween('day', [Contract::earliest(), $through->toDateString()])
+            ->whereColumn('revision', '>', 'acknowledged')
+            ->whereNull('blocked')
+            ->where('available_at', '<=', Date::now('UTC')->timestamp);
+    }
+
+    /** @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}> */
+    public function claim(int $limit, bool $completed = false): iterable
+    {
+        if (! Insights::enabled()) {
+            return;
+        }
+
+        $candidates = $this->due($completed)->orderBy('day')->orderBy('site')->limit($limit)->get();
+        foreach ($candidates as $row) {
+            // Compare and set outside the network request. A crashed worker's lease
+            // expires. A newer count between SELECT and UPDATE defers this candidate.
+            $lease = (string) Str::uuid();
+            $updated = $this->due($completed)->where('site', $row->site)->where('day', $row->day)
+                ->where('revision', $row->revision)->where('failures', $row->failures)->update([
+                    'lease' => $lease,
+                    'available_at' => Date::now('UTC')->timestamp + 120,
+                ]);
+            if ($updated !== 1) {
+                continue;
+            }
+
+            $totals = json_decode($row->totals, true);
+            yield [
+                'site' => $row->site,
+                'day' => $row->day,
+                'lease' => $lease,
+                'revision' => (int) $row->revision,
+                'failures' => (int) $row->failures,
+                'payload' => is_array($totals) && ! array_diff_key($totals, $this->blank())
+                    ? $this->payload($row->site, $row->day, (int) $row->revision, $totals)
+                    : [],
+            ];
+        }
+    }
+
+    public function settle(array $claim, Delivery $result): void
+    {
+        $changes = match ($result) {
+            Delivery::Accepted, Delivery::Duplicate => [
+                'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => 0,
+            ],
+            Delivery::Retry, Delivery::Unavailable => [
+                'failures' => $claim['failures'] + 1,
+                'available_at' => Date::now('UTC')->timestamp + min(3600, 60 * (2 ** min(6, $claim['failures']))),
+            ],
+            Delivery::Conflict, Delivery::Rejected => ['blocked' => $result->value, 'available_at' => 0],
+        };
+
+        // A late response cannot release a replacement worker's lease or acknowledge
+        // a visit recorded during the HTTP request.
+        $this->row($claim['site'], $claim['day'])->where('lease', $claim['lease'])
+            ->update(['lease' => null] + $changes);
+    }
+
+    public function unblock(string $site, string $day): bool
+    {
+        return Insights::enabled() && in_array($site, Contract::sites(), true) && Contract::validDay($day)
+            && $this->row($site, $day)->whereNotNull('blocked')
+                ->update(['blocked' => null, 'failures' => 0, 'available_at' => 0]) === 1;
+    }
+
+    /** @return list<array{string,string,int,string}> */
+    public function pending(): array
+    {
+        $rows = $this->rows()->whereBetween('day', [Contract::earliest(), Date::today('UTC')->toDateString()])
+            ->whereIn('site', Contract::sites())->whereColumn('revision', '>', 'acknowledged')
+            ->orderBy('day')->orderBy('site')
+            ->get(['site', 'day', 'revision', 'blocked', 'lease', 'available_at']);
+
+        $result = [];
+        foreach ($rows as $row) {
+            $state = match (true) {
+                $row->blocked === Delivery::Conflict->value => 'conflict',
+                $row->blocked !== null => 'rejected',
+                $row->available_at <= Date::now('UTC')->timestamp => 'due',
+                $row->lease !== null => 'sending',
+                default => 'backoff',
+            };
+            $result[] = [$row->site, $row->day, (int) $row->revision, $state];
+        }
+
+        return $result;
+    }
+
+    public function prune(): int
+    {
+        return $this->rows()->where('day', '<', Contract::earliest())->delete();
+    }
+}
