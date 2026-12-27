@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Discover canonical sites, www aliases and Laravel route templates without per-route configuration.
+- Preserve external referring hosts and trusted two-letter country codes in v2 daily totals.
+- Count custom events on successful requests and in console workers.
+- Support v2 delivery up to 2 MiB and retain the original v1 contract for existing configurations.
+- Default the reviewed HTTPS pin to `https://insights.amyla.net`. Collection, live mode and sending remain off by default.
+
 ## 0.1.0 - 2026-12-27
 
 - Resolve the daily report store through Laravel's container. Default to the database independently of the cache store.

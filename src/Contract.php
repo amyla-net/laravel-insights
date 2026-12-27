@@ -10,6 +10,23 @@ final class Contract
 {
     public const DIMENSIONS = ['pages', 'referrers', 'countries', 'devices', 'browsers'];
 
+    // Published 0.1 configs must never opt in to new dimensions just by upgrading.
+    public static function version(): int
+    {
+        $config = config('insights', []);
+        if (array_key_exists('schema_version', $config)) {
+            return in_array($config['schema_version'], [1, 2], true) ? $config['schema_version'] : 0;
+        }
+
+        foreach (['pages', 'routes', 'hosts', 'contact_routes', 'referrers', 'countries'] as $key) {
+            if (array_key_exists($key, $config)) {
+                return 1;
+            }
+        }
+
+        return 2;
+    }
+
     public static function project(): ?string
     {
         $id = config('insights.project');
@@ -39,6 +56,14 @@ final class Contract
     /** @return list<string> */
     public static function sites(): array
     {
+        if (self::version() === 2 && config('insights.sites') === null) {
+            $url = config('app.url');
+            $host = is_string($url) ? parse_url($url, PHP_URL_HOST) : null;
+            $site = is_string($host) ? preg_replace('/^www\./', '', strtolower($host)) : '';
+
+            return strlen($site) <= 64 && self::domain($site) ? [$site] : [];
+        }
+
         return self::vocabulary('sites', static fn ($site) => strlen($site) <= 64 && self::domain($site));
     }
 
@@ -61,15 +86,60 @@ final class Contract
     }
 
     /** @return array<string,list<string>> */
-    private static function dimensions(): array
+    private static function dimensions(int $version): array
     {
         return [
-            'pages' => self::pages(),
-            'referrers' => self::referrers(),
-            'countries' => self::countries(),
+            'pages' => $version === 1 ? self::pages() : [],
+            'referrers' => $version === 1 ? self::referrers() : [],
+            'countries' => $version === 1 ? self::countries() : [],
             'devices' => ['desktop', 'mobile', 'tablet', 'other'],
             'browsers' => ['chrome', 'safari', 'firefox', 'edge', 'other'],
         ];
+    }
+
+    public static function event(string $name): bool
+    {
+        return strlen($name) <= 64 && preg_match('/\A[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*\z/', $name) === 1;
+    }
+
+    /** Optional route name, one space and the registered URI template. */
+    public static function page(string $key): bool
+    {
+        if (strlen($key) > 192 || ! preg_match('~\A(?:[a-zA-Z0-9_][a-zA-Z0-9_.:-]* )?/(.*)\z~', $key, $match)) {
+            return false;
+        }
+        if ($match[1] === '') {
+            return true;
+        }
+
+        foreach (explode('/', $match[1]) as $segment) {
+            if (in_array($segment, ['.', '..'], true)
+                || ! preg_match('/\A(?:[a-zA-Z0-9._-]+|\{[a-zA-Z_][a-zA-Z0-9_]*\??\})\z/', $segment)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function country(string $code): bool
+    {
+        return $code === 'other' || preg_match('/\A[A-Z]{2}\z/', $code) === 1;
+    }
+
+    private static function accepts(int $version, string $dimension, string $key, array $allowed): bool
+    {
+        if ($version === 1) {
+            return in_array($key, $allowed, true);
+        }
+
+        return match ($dimension) {
+            'pages' => self::page($key),
+            'referrers' => in_array($key, ['direct', 'other'], true) || self::domain($key),
+            'countries' => self::country($key),
+            'events' => self::event($key),
+            default => in_array($key, $allowed, true),
+        };
     }
 
     public static function earliest(): string
@@ -92,13 +162,17 @@ final class Contract
     /** @param  array<string,mixed>  $data */
     public static function valid(array $data): bool
     {
-        $dimensions = self::dimensions();
-        if (count($data) !== 6 + count($dimensions)
-            || ($data['schema_version'] ?? null) !== 1
+        $version = self::version();
+        $dimensions = self::dimensions($version);
+        if ($version === 2) {
+            $dimensions['events'] = [];
+        }
+        if ($version === 0 || count($data) !== 11
+            || ($data['schema_version'] ?? null) !== $version
             || ! is_int($data['revision'] ?? null) || $data['revision'] < 1
             || ! in_array($data['site'] ?? null, self::sites(), true)
             || ! is_string($data['date'] ?? null) || ! self::validDay($data['date'])
-            || ! self::count($data['views'] ?? null) || ! self::count($data['contacts'] ?? null)) {
+            || ! self::count($data['views'] ?? null) || ($version === 1 && ! self::count($data['contacts'] ?? null))) {
             return false;
         }
 
@@ -108,12 +182,12 @@ final class Contract
             }
             $sum = 0;
             foreach ($data[$key] as $category => $count) {
-                if (! in_array($category, $allowed, true) || ! self::count($count)) {
+                if (! is_string($category) || ! self::accepts($version, $key, $category, $allowed) || ! self::count($count)) {
                     return false;
                 }
                 $sum += $count;
             }
-            if ($sum !== $data['views']) {
+            if ($key !== 'events' && $sum !== $data['views']) {
                 return false;
             }
         }

@@ -14,20 +14,12 @@ return [
     // Lab only. The live sender reads its credential at runtime, outside config:cache.
     'token' => env('AMYLA_INSIGHTS_TOKEN'),
 
-    // Pin the production HTTPS origin in reviewed application code, independently of "origin".
-    'live_origin' => null,
-    'project' => null,
+    // The deploy-time origin must also match this reviewed HTTPS destination.
+    'live_origin' => 'https://insights.amyla.net',
+    'project' => env('AMYLA_INSIGHTS_PROJECT'),
 
-    // The receiver's vocabulary. Unlisted referrers and countries become "other".
-    'sites' => [],
-    'pages' => [],
-    'referrers' => [],
-    'countries' => [],
-
-    // Literal host => site and Laravel route name => page mappings.
-    'hosts' => [],
-    'routes' => [],
-    'contact_routes' => [],
+    // Canonical domains also accept www. By default use the host from APP_URL.
+    'sites' => null,
     'except' => [
         'telescope', 'telescope/*', 'horizon', 'horizon/*',
         'robots.txt', 'sitemap.xml',

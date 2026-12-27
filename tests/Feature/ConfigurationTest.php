@@ -43,16 +43,18 @@ final class ConfigurationTest extends DatabaseTestCase
         app(DailyReports::class);
     }
 
-    public function test_installing_the_package_does_not_select_a_project_or_a_receiver(): void
+    public function test_the_default_origin_does_not_enable_a_project_or_delivery(): void
     {
         $defaults = require __DIR__.'/../../config/insights.php';
         config(['insights' => $defaults]);
         $this->assertFalse(Insights::enabled());
         $this->assertNull(Contract::project());
-        $this->assertNull(config('insights.live_origin'));
-        foreach (['sites', 'hosts', 'pages', 'routes', 'contact_routes', 'referrers', 'countries'] as $key) {
-            $this->assertSame([], config("insights.$key"));
+        $this->assertSame('https://insights.amyla.net', config('insights.live_origin'));
+        $this->assertSame(2, Contract::version());
+        foreach (['hosts', 'routes', 'pages', 'contact_routes', 'referrers', 'countries'] as $key) {
+            $this->assertArrayNotHasKey($key, $defaults);
         }
+        $this->assertSame([], Contract::sites());
         config(['insights.enabled' => true, 'insights.send_enabled' => true]);
         $this->assertFalse(Insights::storageAllowed());
         $this->assertFalse(app(Transport::class)->ready());

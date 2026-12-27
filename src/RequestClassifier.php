@@ -17,10 +17,8 @@ final class RequestClassifier
             return null;
         }
 
-        // Route names contain dots. Look up the literal key, never the URL.
-        $route = $request->route()?->getName();
-        $page = $route === null ? null : (config('insights.routes', [])[$route] ?? null);
-        if (! in_array($page, Contract::pages(), true) || ($site = $this->site($request)) === null) {
+        $page = $this->pageKey($request);
+        if ($page === null || ($site = $this->site($request)) === null) {
             return null;
         }
 
@@ -34,6 +32,30 @@ final class RequestClassifier
             'devices' => $this->device($agent),
             'browsers' => $this->browser($agent),
         ];
+    }
+
+    private function pageKey(Request $request): ?string
+    {
+        $route = $request->route();
+        if ($route === null) {
+            return null;
+        }
+        $name = $route->getName();
+        if (Contract::version() === 1) {
+            $page = $name === null ? null : (config('insights.routes', [])[$name] ?? null);
+
+            return in_array($page, Contract::pages(), true) ? $page : null;
+        }
+
+        // Compiled unnamed routes have unstable generated names. Never resolve parameters.
+        $path = '/'.ltrim($route->uri(), '/');
+        $key = $name && ! str_starts_with($name, 'generated::') ? $name.' '.$path : $path;
+
+        if (Contract::page($key)) {
+            return $key;
+        }
+
+        return Contract::page($path) ? $path : null;
     }
 
     /** Called explicitly after the application has confirmed a successful submission, including AJAX. */
@@ -66,7 +88,24 @@ final class RequestClassifier
             && ! str_starts_with(strtolower((string) $response->headers->get('Content-Disposition')), 'attachment');
     }
 
-    private function site(Request $request): ?string
+    private function canonicalSite(string $host): ?string
+    {
+        if (Contract::version() === 1) {
+            $site = config('insights.hosts', [])[$host] ?? null;
+
+            return in_array($site, Contract::sites(), true) ? $site : null;
+        }
+
+        $sites = Contract::sites();
+        if (in_array($host, $sites, true)) {
+            return $host;
+        }
+
+        return str_starts_with($host, 'www.') && in_array(substr($host, 4), $sites, true)
+            ? substr($host, 4) : null;
+    }
+
+    public function site(Request $request): ?string
     {
         try {
             $host = $request->getHost();
@@ -74,8 +113,8 @@ final class RequestClassifier
             return null;
         }
 
-        $site = config('insights.hosts', [])[$host] ?? null;
-        if (! in_array($site, Contract::sites(), true)
+        $site = $this->canonicalSite($host);
+        if ($site === null
             || (app()->isProduction() && (! $request->isSecure() || ! in_array($host, [$site, 'www.'.$site], true)))
             || $request->is(...config('insights.except', []))
             || $this->optedOut($request)
@@ -125,8 +164,12 @@ final class RequestClassifier
         }
 
         $host = rtrim(strtolower($parts['host']), '.');
-        if (isset(config('insights.hosts', [])[$host])) {
+        if ($this->canonicalSite($host) !== null) {
             return 'direct';
+        }
+
+        if (Contract::version() === 2) {
+            return Contract::domain($host) ? $host : 'other';
         }
 
         foreach (Contract::referrers() as $domain) {
@@ -144,6 +187,10 @@ final class RequestClassifier
         $key = config('insights.country_attribute');
         $value = is_string($key) && $key !== '' ? $request->attributes->get($key) : null;
         $country = is_string($value) ? strtoupper($value) : null;
+
+        if (Contract::version() === 2) {
+            return $country !== null && Contract::country($country) ? $country : 'other';
+        }
 
         return in_array($country, Contract::countries(), true) ? $country : 'other';
     }

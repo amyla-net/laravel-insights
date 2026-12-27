@@ -1,6 +1,6 @@
 {
     "name": "amyla/laravel-insights",
-    "description": "Collect allowlisted Laravel page views and confirmed contacts as daily aggregates for an Amyla Insights v1 receiver.",
+    "description": "Collect Laravel routes, referral hosts, countries and custom events as daily aggregates for Amyla Insights.",
     "type": "library",
     "license": "MIT",
     "keywords": ["laravel", "analytics", "middleware", "privacy", "aggregates"],
