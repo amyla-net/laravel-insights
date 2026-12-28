@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use Amyla\IpLookup\CountryLookup;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException;
+use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Response;
+use Throwable;
 
 final class RequestClassifier
 {
@@ -183,16 +186,94 @@ final class RequestClassifier
 
     private function country(Request $request): string
     {
+        $provider = config('insights.country_provider', 'auto');
+        if (! in_array($provider, ['auto', 'attribute'], true)) {
+            return 'other';
+        }
+
         // Only a trusted upstream integration may set the configured attribute.
         $key = config('insights.country_attribute');
         $value = is_string($key) && $key !== '' ? $request->attributes->get($key) : null;
         $country = is_string($value) ? strtoupper($value) : null;
 
-        if (Contract::version() === 2) {
-            return $country !== null && Contract::country($country) ? $country : 'other';
+        if (Contract::version() !== 2) {
+            return in_array($country, Contract::countries(), true) ? $country : 'other';
         }
 
-        return in_array($country, Contract::countries(), true) ? $country : 'other';
+        if ($this->usableCountry($country)) {
+            return $country;
+        }
+        if ($provider !== 'auto') {
+            return 'other';
+        }
+
+        try {
+            $header = $this->proxyCountry($request);
+            if ($header !== null) {
+                return $header;
+            }
+
+            // Only ask Laravel for the client address when there is a readable local file.
+            $lookup = app(CountryLookup::class);
+
+            return $lookup->hasDatabase() ? ($lookup->country($request->ip()) ?? 'other') : 'other';
+        } catch (Throwable) {
+            // Keep the page count even if address resolution fails. Never log the input.
+            return 'other';
+        }
+    }
+
+    private function usableCountry(?string $code): bool
+    {
+        return $code !== null && Contract::country($code) && ! in_array($code, ['XX', 'ZZ'], true);
+    }
+
+    private function proxyCountry(Request $request): ?string
+    {
+        $headers = config('insights.country_headers', []);
+        if (! is_array($headers) || $headers === [] || ! $request->isFromTrustedProxy()) {
+            return null;
+        }
+
+        // Trust only the direct peer responsible for overwriting this specific header.
+        $peer = $request->server->get('REMOTE_ADDR');
+        if (! is_string($peer) || ! filter_var($peer, FILTER_VALIDATE_IP)) {
+            return null;
+        }
+
+        foreach (['CF-IPCountry', 'CloudFront-Viewer-Country'] as $name) {
+            $networks = $headers[$name] ?? null;
+            if (! is_array($networks) || ! array_is_list($networks) || ! $this->trustedPeer($peer, $networks)) {
+                continue;
+            }
+
+            $values = $request->headers->all($name);
+            $code = count($values) === 1 && is_string($values[0] ?? null) ? strtoupper($values[0]) : null;
+            if ($this->usableCountry($code)) {
+                return $code;
+            }
+        }
+
+        return null;
+    }
+
+    private function trustedPeer(string $peer, array $networks): bool
+    {
+        foreach ($networks as $network) {
+            if (! is_string($network)) {
+                continue;
+            }
+            $parts = explode('/', $network, 2);
+            if (! filter_var($parts[0], FILTER_VALIDATE_IP)
+                || (isset($parts[1]) && ! preg_match('/\A[1-9][0-9]{0,2}\z/', $parts[1]))) {
+                continue;
+            }
+            if (IpUtils::checkIp($peer, $network)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function device(string $agent): string

@@ -26,6 +26,13 @@ return [
         'up', 'livewire/*', 'api/*', 'admin', 'admin/*',
     ],
 
+    // Auto checks a trusted attribute, explicitly trusted proxies and a local MMDB in order.
+    // Use attribute to skip proxies and IP lookups, or off to count all countries as other.
+    'country_provider' => env('AMYLA_INSIGHTS_COUNTRY_PROVIDER', 'auto'),
     // Optional name of a trusted server-populated request attribute, never a header.
     'country_attribute' => null,
+    // Opt in per header and direct proxy IP or CIDR. See docs/operations.md before enabling.
+    'country_headers' => [],
+    // Defaults to storage/app/private/ip-lookup/country.mmdb. The application supplies this file.
+    'country_database' => env('IP_LOOKUP_DATABASE'),
 ];

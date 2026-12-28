@@ -6,6 +6,53 @@ Use a lowercase project slug of at most 64 ASCII letters, digits and single inte
 
 The outbox stores independent revisions by environment, project, site and UTC day. Changing the project hides the old project's rows, including from pruning. Drain or explicitly retire them before switching. Keep one authoritative writer database per project and site. A receiver change under the same project redirects its pending reports, so review outstanding data before changing the pin.
 
+## Country source
+
+The `country_provider` setting uses `AMYLA_INSIGHTS_COUNTRY_PROVIDER` by default. Review the setting before enabling capture or switching to v2.
+
+| Value | v2 behaviour |
+| --- | --- |
+| `auto` (default) | Try the server attribute, explicitly trusted headers and a local database in order. Count unresolved views as `other`. |
+| `attribute` | Read only the configured request attribute. Missing or invalid values become `other`. |
+| `off` or unrecognized | Count every view under `other` without resolving the client address. |
+
+A trusted attribute can supply a two-letter code such as `es`, which becomes `ES`. Placeholder codes `XX` and `ZZ` are treated as missing. Legacy v1 never uses an IP lookup and keeps its country vocabulary.
+
+Only eligible HTML page views reach country resolution. Opt-outs and event-only actions skip it. The middleware requests Laravel's client IP only when the earlier sources have no usable code and a readable database exists. It uses the address in memory on the application server. No location service is called. Configure Laravel's trusted proxies carefully so the resolved address belongs to the intended client. VPNs and proxies can affect the estimate. Review application, proxy and error-reporting logs separately.
+
+### Optional proxy headers
+
+Leave `country_headers` empty unless the direct proxy authenticates the upstream source and strips or overwrites client-supplied values. Restrict access to the origin and ensure every intermediate proxy preserves this guarantee. Laravel must trust the direct peer and its `REMOTE_ADDR` must match an IP or CIDR configured **for that header**. A forwarded address cannot grant access. If the origin can also receive unsanitized requests from the same peer, keep this option disabled.
+
+The following example uses documentation-only networks. Replace the entries with your verified direct peers. Enable only the sources you operate.
+
+```php
+'country_headers' => [
+    'CF-IPCountry' => ['192.0.2.10'],
+    'CloudFront-Viewer-Country' => ['2001:db8:1::/48'],
+],
+```
+
+Only these two names are supported, in the order shown. Repeated values, lists, invalid codes and placeholders are skipped. The package does not configure proxy trust or fetch provider ranges.
+
+### Optional local database
+
+`amyla/ip-lookup` ships without a database. Provide a compatible MMDB with `country.iso_code` or `country_code` fields, or use its optional installer. An unavailable file or failed lookup still counts the page. A customer-managed file is never replaced by the installer.
+
+The default location is `storage/app/private/ip-lookup/country.mmdb` under the application root with standard Laravel storage. A relative `country_database` setting resolves from the project root. For custom storage, set `IP_LOOKUP_DATABASE` to the same absolute path at deployment and runtime. Export it to the shell because the standalone CLI does not load Laravel's `.env`. Keep the file and adjacent installation record outside the web root and source control.
+
+Before selecting IPLocate, review [the provider's terms](https://www.iplocate.io/legal/terms) and `vendor/bin/ip-lookup license iplocate`. The free data is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). Credit [IPLocate.io](https://www.iplocate.io/) with a link in your application or site. Include the license and any required notices when distributing data. The installer cannot do this for you.
+
+After Composer install, a deployment that uses this source can run the following from the application root.
+
+```sh
+set -eu
+vendor/bin/ip-lookup install iplocate
+vendor/bin/ip-lookup status
+```
+
+The installer reuses identical data. For scheduled refreshes of an existing installation use `vendor/bin/ip-lookup update`. To pin a release, pass both `--revision` and `--sha256` on every install or update. Refresh cached configuration after changing settings and restart long-lived workers after replacing a file.
+
 ## Storage and concurrency
 
 Middleware and Artisan commands resolve the same `DailyReports` interface through Laravel's container. The `database` driver stores counts, revisions, leases and acknowledgements together. An unsupported `AMYLA_INSIGHTS_DRIVER` value disables collection and scheduling through the package guards. Resolving the store from a command reports a configuration error. Restore `database`, refresh cached configuration and verify `insights:status` before resuming.

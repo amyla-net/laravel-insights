@@ -6,7 +6,7 @@ Collection, production mode and delivery start disabled. No project or credentia
 
 ## Install
 
-The v2 client requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12 and a transactional database. The test suite exercises SQLite and PostgreSQL. The following commands target the upcoming 0.2 release on Packagist.
+The v2 client requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12 and a transactional database. The test suite exercises SQLite and PostgreSQL.
 
 ```sh
 composer require amyla/laravel-insights:^0.2.0
@@ -70,9 +70,13 @@ Pass a canonical configured site. The worker API writes immediately and particip
 
 The middleware accepts successful HTML GET navigations. It ignores common bots, previews, prefetches, AJAX navigations, excluded paths and requests with DNT or GPC set to 1. Reloads count again. Bot detection is approximate.
 
-Reports contain independent totals by page, referring host, country, device and browser family, plus event counts. External referrers retain their full DNS host, including subdomains. Missing or internal referrers count as `direct`. Malformed or unavailable values become `other`. Set `country_attribute` to a trusted server-populated request attribute to count countries such as `ES`. The client does no IP lookup and reads no country headers.
+Reports contain independent totals by page, referring host, country, device and browser family, plus event counts. External referrers retain their full DNS host, including subdomains. Missing or internal referrers count as `direct`. Malformed or unavailable values become `other`. Only the country code or `other` enters the country totals.
 
-The package sets no tracking cookies. It does not collect resolved URLs, query strings, IP addresses, raw user agents or form fields. Route metadata, event names, subdomains and small counts may still reveal sensitive information. Review collection, consent, retention and logging for your deployment.
+In v2, `AMYLA_INSIGHTS_COUNTRY_PROVIDER=auto` tries a trusted application attribute, an explicitly trusted proxy header and an optional local country database in that order. Headers are disabled by default. No database is bundled or fetched automatically. Without a usable source the view counts under `other`.
+
+The [amyla/ip-lookup](https://packagist.org/packages/amyla/ip-lookup) dependency supplies the offline reader and deployment CLI. To enable local lookups, supply your own country MMDB or review the provider's license for your use case and run `vendor/bin/ip-lookup install iplocate` during deployment. Lookups stay on the application server. Use `attribute` to skip headers and IP lookups, or `off` to skip country detection. See [country sources and deployment](docs/operations.md#country-source).
+
+The package sets no tracking cookies. It does not store or send IP addresses, resolved URLs, query strings, raw user agents or form fields. Route metadata, event names, subdomains and small counts may still reveal sensitive information. Review collection, consent, retention and logging for your deployment.
 
 `AMYLA_INSIGHTS_DRIVER=database` uses Laravel's default connection. One row holds the counters, revisions and delivery state for each environment, project, site and UTC day. Changing `CACHE_STORE` leaves that data intact. See [operations and wire contracts](docs/operations.md) for scheduling, concurrency, retries and recovery.
 
