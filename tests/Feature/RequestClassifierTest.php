@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use Amyla\Insights\RequestClassifier;
+use Amyla\IpLookup\CountryLookup;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -68,6 +69,134 @@ final class RequestClassifierTest extends TestCase
         ] as $url => $expected) {
             $request->headers->set('Referer', $url);
             $this->assertSame($expected, (new RequestClassifier)->page($request, $this->html())['referrers'], $url);
+        }
+    }
+
+    public function test_legacy_configurations_never_use_the_ip_lookup(): void
+    {
+        $request = $this->visit();
+        $request->server->set('REMOTE_ADDR', '1.1.1.1');
+        config(['insights.countries' => ['AU']]);
+        $this->assertSame('other', (new RequestClassifier)->page($request, $this->html())['countries']);
+        $this->assertFalse(app()->resolved(CountryLookup::class));
+    }
+
+    public function test_auto_uses_the_framework_address_and_ignores_placeholder_country_codes(): void
+    {
+        $this->useCountryDatabase();
+        config(['insights.schema_version' => 2, 'insights.country_attribute' => 'trusted_country']);
+        $request = $this->visit();
+        $request->attributes->set('trusted_country', 'XX');
+        $request->server->set('REMOTE_ADDR', '192.168.1.1');
+        $request->headers->set('X-Forwarded-For', '8.8.8.8');
+        $request->headers->set('CF-IPCountry', 'DE');
+        $classifier = new RequestClassifier;
+        $proxies = Request::getTrustedProxies();
+        $headers = Request::getTrustedHeaderSet();
+
+        try {
+            Request::setTrustedProxies([], Request::HEADER_X_FORWARDED_FOR);
+            $this->assertSame('other', $classifier->page($request, $this->html())['countries']);
+            Request::setTrustedProxies(['192.168.1.1'], Request::HEADER_X_FORWARDED_FOR);
+            $this->assertSame('JP', $classifier->page($request, $this->html())['countries']);
+        } finally {
+            Request::setTrustedProxies($proxies, $headers);
+        }
+    }
+
+    public function test_a_missing_database_skips_client_address_resolution_and_keeps_the_view(): void
+    {
+        config([
+            'insights.schema_version' => 2,
+            'insights.country_database' => __DIR__.'/missing.mmdb',
+        ]);
+        $request = Request::createFrom($this->visit(), new class extends Request
+        {
+            public bool $addressRequested = false;
+
+            public function ip(): ?string
+            {
+                $this->addressRequested = true;
+
+                return '1.1.1.1';
+            }
+        });
+        $this->assertSame([], config('insights.country_headers'));
+        $this->assertSame('other', (new RequestClassifier)->page($request, $this->html())['countries']);
+        $this->assertFalse($request->addressRequested);
+    }
+
+    public function test_a_header_requires_laravel_trust_and_an_explicit_direct_peer_for_that_header(): void
+    {
+        $this->useCountryDatabase();
+        config(['insights.schema_version' => 2]);
+        $request = $this->visit();
+        $request->server->set('REMOTE_ADDR', '192.0.2.11');
+        $request->headers->set('CF-IPCountry', 'es');
+        $request->headers->set('X-Forwarded-For', '8.8.8.8');
+        $classify = fn () => (new RequestClassifier)->page($request, $this->html())['countries'];
+        $proxies = Request::getTrustedProxies();
+        $headers = Request::getTrustedHeaderSet();
+
+        try {
+            config(['insights.country_headers' => ['CF-IPCountry' => ['192.0.2.0/24']]]);
+            Request::setTrustedProxies(['192.0.2.11'], Request::HEADER_X_FORWARDED_FOR);
+            $this->assertSame('ES', $classify());
+            $this->assertFalse(app()->resolved(CountryLookup::class));
+
+            Request::setTrustedProxies([], Request::HEADER_X_FORWARDED_FOR);
+            $this->assertSame('other', $classify());
+            Request::setTrustedProxies(['192.0.2.11'], Request::HEADER_X_FORWARDED_FOR);
+            foreach ([[], ['CloudFront-Viewer-Country' => ['192.0.2.11']], ['CF-IPCountry' => ['8.8.8.8']],
+                ['CF-IPCountry' => ['*', '0.0.0.0/0', '192.0.2.11/00', '192.0.2.11/33', null, []]],
+                ['CF-IPCountry' => '192.0.2.11'], ['X-Country' => ['192.0.2.11']], null] as $config) {
+                config(['insights.country_headers' => $config]);
+                $request->headers->set('X-Country', 'ES');
+                $this->assertSame('JP', $classify());
+            }
+            config(['insights.country_headers' => ['CF-IPCountry' => ['192.0.2.11']]]);
+            foreach (['T1', 'XX', 'zz', ' ES ', 'ES,DE', ['ES', 'DE'], 'other', ''] as $value) {
+                $request->headers->set('CF-IPCountry', $value);
+                $this->assertSame('JP', $classify());
+            }
+        } finally {
+            Request::setTrustedProxies($proxies, $headers);
+        }
+    }
+
+    public function test_trusted_ipv6_cloudfront_respects_attribute_priority_provider_and_legacy_rules(): void
+    {
+        config([
+            'insights.schema_version' => 2,
+            'insights.country_attribute' => 'trusted_country',
+            'insights.country_headers' => [
+                'CloudFront-Viewer-Country' => ['2001:db8:1::/48'],
+                'CF-IPCountry' => ['2001:db8:2::/48'],
+            ],
+        ]);
+        $request = $this->visit();
+        $request->server->set('REMOTE_ADDR', '2001:db8:1::11');
+        $request->headers->set('CloudFront-Viewer-Country', 'DE');
+        $request->headers->set('CF-IPCountry', 'CH');
+        $classify = fn () => (new RequestClassifier)->page($request, $this->html())['countries'];
+        $proxies = Request::getTrustedProxies();
+        $headers = Request::getTrustedHeaderSet();
+
+        try {
+            Request::setTrustedProxies(['2001:db8:1::11'], Request::HEADER_X_FORWARDED_FOR);
+            $request->attributes->set('trusted_country', 'es');
+            $this->assertSame('ES', $classify());
+            $request->attributes->remove('trusted_country');
+            $this->assertSame('DE', $classify());
+            foreach (['attribute', 'off', null] as $mode) {
+                config(['insights.country_provider' => $mode]);
+                $this->assertSame('other', $classify());
+            }
+            config(['insights.country_provider' => 'auto', 'insights.schema_version' => 1]);
+            $this->assertSame('other', $classify());
+            $this->assertFalse(app()->resolved(CountryLookup::class));
+        } finally {
+            Request::setTrustedProxies($proxies, $headers);
         }
     }
 

@@ -6,11 +6,19 @@ namespace Tests\Integration;
 
 use Amyla\Insights\DailyReports;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 final class PostgresTest extends TestCase
 {
-    public function test_parallel_visits_produce_one_consistent_daily_report(): void
+    public static function protocols(): iterable
+    {
+        yield 'legacy' => [1, 'home', 'contact'];
+        yield 'dynamic' => [2, 'home /', 'articles.show /articles/{post}'];
+    }
+
+    #[DataProvider('protocols')]
+    public function test_parallel_visits_produce_one_consistent_daily_report(int $version, string $home, string $second): void
     {
         $password = getenv('AMYLA_TEST_PG_PASSWORD');
         $this->assertTrue(is_string($password) && $password !== '', 'Use a disposable local PostgreSQL service.');
@@ -27,6 +35,7 @@ final class PostgresTest extends TestCase
                 'prefix_indexes' => true,
             ],
             'insights.enabled' => true,
+            'insights.schema_version' => $version,
             'insights.legacy_project' => 'example-site',
         ]);
         $migration = require __DIR__.'/../../database/migrations/2026_12_26_000001_create_amyla_insights_days_table.php';
@@ -55,12 +64,12 @@ final class PostgresTest extends TestCase
                     try {
                         for ($count = 0; $count < 10; $count++) {
                             app(DailyReports::class)->record('example.org', $day, [
-                                'pages' => $i % 2 ? 'contact' : 'home',
+                                'pages' => $i % 2 ? $second : $home,
                                 'referrers' => 'direct',
                                 'countries' => 'DE',
                                 'devices' => 'mobile',
                                 'browsers' => 'safari',
-                            ]);
+                            ], $version === 2 ? ['article.read'] : []);
                         }
                         exit(0);
                     } catch (\Throwable) {
@@ -80,11 +89,15 @@ final class PostgresTest extends TestCase
             $this->assertCount(1, $claims);
             $this->assertSame(40, $claims[0]['revision']);
             $this->assertSame(40, $claims[0]['payload']['views']);
-            $this->assertSame(20, $claims[0]['payload']['pages']['home']);
-            $this->assertSame(20, $claims[0]['payload']['pages']['contact']);
+            $this->assertSame(20, $claims[0]['payload']['pages'][$home]);
+            $this->assertSame(20, $claims[0]['payload']['pages'][$second]);
+
+            if ($version === 2) {
+                $this->assertSame(['article.read' => 40], $claims[0]['payload']['events']);
+            }
 
             DB::enableQueryLog();
-            app(DailyReports::class)->record('example.org', $day);
+            app(DailyReports::class)->record('example.org', $day, null, $version === 2 ? ['checkout.completed'] : []);
             $queries = DB::getQueryLog();
             DB::disableQueryLog();
             $this->assertCount(2, $queries);

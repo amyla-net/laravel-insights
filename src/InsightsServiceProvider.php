@@ -8,6 +8,7 @@ use Amyla\Insights\Console\PruneReports;
 use Amyla\Insights\Console\ReportStatus;
 use Amyla\Insights\Console\ReviewReport;
 use Amyla\Insights\Console\SendReports;
+use Amyla\IpLookup\CountryLookup;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
@@ -17,6 +18,18 @@ final class InsightsServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/insights.php', 'insights');
+
+        $this->app->singletonIf(CountryLookup::class, static function (): CountryLookup {
+            $path = config('insights.country_database');
+            if ($path === null) {
+                return new CountryLookup(storage_path('app/private/ip-lookup/country.mmdb'));
+            }
+            if (! is_string($path) || $path === '') {
+                return new CountryLookup('');
+            }
+
+            return new CountryLookup(preg_match('~^(?:[a-zA-Z]:)?[/\\\\]~', $path) ? $path : base_path($path));
+        });
 
         $this->app->bind(DailyReports::class, static function (Container $app): DailyReports {
             $driver = Insights::reportDriver() ?? throw new InvalidArgumentException('Unsupported Amyla Insights driver. Set AMYLA_INSIGHTS_DRIVER=database.');

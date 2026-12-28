@@ -7,6 +7,7 @@ namespace Tests;
 use Amyla\Insights\InsightsServiceProvider;
 use Illuminate\Support\Facades\Date;
 use Orchestra\Testbench\TestCase as Orchestra;
+use Tests\Fixtures\CountryDatabase;
 
 abstract class TestCase extends Orchestra
 {
@@ -40,6 +41,14 @@ abstract class TestCase extends Orchestra
             'database' => ':memory:',
             'prefix' => '',
         ]);
+    }
+
+    protected function useCountryDatabase(): void
+    {
+        $path = tempnam(sys_get_temp_dir(), 'insights-country-');
+        $this->beforeApplicationDestroyed(static fn () => unlink($path));
+        file_put_contents($path, CountryDatabase::bytes());
+        config(['insights.country_database' => $path]);
     }
 
     protected function sample(): array

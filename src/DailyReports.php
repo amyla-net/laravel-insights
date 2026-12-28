@@ -13,8 +13,8 @@ namespace Amyla\Insights;
  */
 interface DailyReports
 {
-    /** Record a page with all five dimensions, or a confirmed contact when they are null. */
-    public function record(string $site, string $day, ?array $dimensions = null): void;
+    /** @param  list<string>  $events  Confirmed names, independent of the optional page view. */
+    public function record(string $site, string $day, ?array $dimensions = null, array $events = []): void;
 
     public function markZero(string $site, string $day): bool;
 

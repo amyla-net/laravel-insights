@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Amyla\Insights\Http\Middleware;
 
+use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\Insights;
 use Amyla\Insights\RequestClassifier;
@@ -41,18 +42,25 @@ final class TrackPageview
 
         try {
             $classifier = app(RequestClassifier::class);
-            if ($request->attributes->get(Insights::class.'.contact') === true
-                && ($response->isSuccessful() || in_array($response->getStatusCode(), [302, 303], true))
+            $success = $response->isSuccessful() || in_array($response->getStatusCode(), [302, 303], true);
+            if ($success && Contract::version() === 1 && $request->attributes->get(Insights::class.'.contact') === true
                 && ($site = $classifier->contact($request)) !== null) {
                 app(DailyReports::class)->record($site, $day);
 
                 return;
             }
 
-            if (($page = $classifier->page($request, $response)) !== null) {
-                $site = $page['site'];
+            $events = $success && Contract::version() === 2
+                ? array_keys($request->attributes->get(Insights::class.'.events', [])) : [];
+            $page = $classifier->page($request, $response);
+            if ($page === null && $events === []) {
+                return;
+            }
+
+            $site = $page['site'] ?? $classifier->site($request);
+            if ($site !== null) {
                 unset($page['site']);
-                app(DailyReports::class)->record($site, $day, $page);
+                app(DailyReports::class)->record($site, $day, $page, $events);
             }
         } catch (Throwable) {
             // No exception text, URL, request context, payload or credentials.

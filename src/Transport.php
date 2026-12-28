@@ -33,12 +33,15 @@ final class Transport
                 return Delivery::Rejected;
             }
 
-            // Even a day with no page views needs five JSON objects, never lists.
+            // Empty dimensions and events must also be JSON objects.
+            if ($payload['schema_version'] === 2) {
+                $payload['events'] = (object) $payload['events'];
+            }
             foreach (Contract::DIMENSIONS as $dimension) {
                 $payload[$dimension] = (object) $payload[$dimension];
             }
-            $body = json_encode($payload, JSON_THROW_ON_ERROR);
-            if (strlen($body) > 16_384) {
+            $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            if (strlen($body) > ($payload['schema_version'] === 2 ? 2_097_152 : 16_384)) {
                 return Delivery::Rejected;
             }
         } catch (Throwable) {
@@ -74,7 +77,7 @@ final class Transport
             return null;
         }
 
-        $path = '/api/v1/apps/'.Contract::project().'/analytics/daily';
+        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/daily';
         $origin = config('insights.origin');
         if (app()->isProduction()) {
             if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()
@@ -138,7 +141,7 @@ final class Transport
             return Delivery::Rejected;
         }
 
-        // Only a v1 acknowledgement can mark a revision as delivered.
+        // Only an explicit acknowledgement can mark a revision as delivered.
         $mediaType = trim(explode(';', $response->header('Content-Type'), 2)[0]);
         if (! $response->ok() || strtolower($mediaType) !== 'application/json') {
             return Delivery::Retry;

@@ -31,7 +31,9 @@ final class DatabaseDailyReports implements DailyReports
 
     private function blank(): array
     {
-        return ['views' => 0, 'contacts' => 0] + array_fill_keys(Contract::DIMENSIONS, []);
+        $actions = Contract::version() === 1 ? ['contacts' => 0] : ['events' => []];
+
+        return ['views' => 0] + $actions + array_fill_keys(Contract::DIMENSIONS, []);
     }
 
     private function insert(string $site, string $day, array $totals): bool
@@ -48,34 +50,38 @@ final class DatabaseDailyReports implements DailyReports
 
     private function payload(string $site, string $day, int $revision, array $totals): array
     {
-        // Never allow stored JSON to replace contract metadata.
+        if (array_diff_key($totals, $this->blank())) {
+            return [];
+        }
+
         return [
-            'schema_version' => 1,
+            'schema_version' => Contract::version(),
             'revision' => $revision,
             'site' => $site,
             'date' => $day,
-            'views' => $totals['views'] ?? null,
-            'contacts' => $totals['contacts'] ?? null,
-            ...array_intersect_key($totals, array_flip(Contract::DIMENSIONS)),
-        ];
+        ] + $totals;
     }
 
-    private function increment(array $totals, ?array $dimensions): array
+    private function increment(array $totals, ?array $dimensions, array $events): array
     {
-        if ($dimensions === null) {
-            $totals['contacts']++;
-        } else {
+        if ($dimensions !== null) {
             $totals['views']++;
             foreach ($dimensions as $key => $bucket) {
                 $totals[$key][$bucket] = ($totals[$key][$bucket] ?? 0) + 1;
             }
+        } elseif (Contract::version() === 1) {
+            $totals['contacts']++;
+        }
+
+        foreach ($events as $name) {
+            $totals['events'][$name] = ($totals['events'][$name] ?? 0) + 1;
         }
 
         return $totals;
     }
 
-    /** A null breakdown is one explicitly confirmed contact. */
-    public function record(string $site, string $day, ?array $dimensions = null): void
+    /** @param  list<string>  $events */
+    public function record(string $site, string $day, ?array $dimensions = null, array $events = []): void
     {
         if (! Insights::enabled()) {
             return;
@@ -83,12 +89,16 @@ final class DatabaseDailyReports implements DailyReports
         if ($dimensions !== null && array_diff_key($dimensions, array_flip(Contract::DIMENSIONS))) {
             throw new InvalidArgumentException('Unknown breakdown.');
         }
-        $first = $this->increment($this->blank(), $dimensions);
+        if ((Contract::version() === 1 && $events !== [])
+            || (Contract::version() === 2 && $events === [] && $dimensions === null)) {
+            throw new InvalidArgumentException('Invalid action.');
+        }
+        $first = $this->increment($this->blank(), $dimensions, $events);
         if (! Contract::valid($this->payload($site, $day, 1, $first))) {
             throw new InvalidArgumentException('Invalid counter.');
         }
 
-        DB::transaction(function () use ($site, $day, $first, $dimensions): void {
+        DB::transaction(function () use ($site, $day, $first, $dimensions, $events): void {
             $query = $this->row($site, $day);
             $locked = (clone $query)->select(['totals', 'revision'])->lockForUpdate();
             // SQLite ignores FOR UPDATE. Write first to avoid upgrading a shared read lock under contention.
@@ -102,7 +112,7 @@ final class DatabaseDailyReports implements DailyReports
                 $row = $locked->firstOrFail();
             }
 
-            $totals = $this->increment(json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR), $dimensions);
+            $totals = $this->increment(json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR), $dimensions, $events);
             $revision = $row->revision + 1;
             if (! Contract::valid($this->payload($site, $day, $revision, $totals))) {
                 throw new LogicException('Invalid daily totals.');
@@ -161,7 +171,7 @@ final class DatabaseDailyReports implements DailyReports
                 'lease' => $lease,
                 'revision' => (int) $row->revision,
                 'failures' => (int) $row->failures,
-                'payload' => is_array($totals) && ! array_diff_key($totals, $this->blank())
+                'payload' => is_array($totals)
                     ? $this->payload($row->site, $row->day, (int) $row->revision, $totals)
                     : [],
             ];

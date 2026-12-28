@@ -1,72 +1,84 @@
 # Laravel Insights
 
-Count HTML page views and confirmed contact submissions in Laravel 12. A terminating middleware updates one database row per environment, project, site and UTC day. An Artisan command delivers revised totals to a compatible **Amyla Insights v1** receiver. Website requests never contact the receiver.
+Count HTML navigations and confirmed business events in Laravel 12. The application stores UTC daily totals locally. An Artisan command delivers revised snapshots to a compatible Amyla Insights receiver. Website requests never contact the receiver.
 
-This package provides the client. You supply a database, a scheduler and, for delivery, a compatible receiver with a project and credential. Collection, live mode and delivery all start disabled. The package ships with no site names, project or production destination configured.
+Collection, production mode and delivery start disabled. No project or credential is bundled. The default production destination is `https://insights.amyla.net`. Delivery requires an independently configured matching origin and a credential for your project. You can pin your own receiver instead.
 
 ## Install
 
-Requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12, and a transactional database. The test suite exercises SQLite and PostgreSQL. Once a release is on Packagist, install it with Composer.
+The v2 client requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12 and a transactional database. The test suite exercises SQLite and PostgreSQL.
 
 ```sh
-composer require amyla/laravel-insights:^0.1.0
-php artisan vendor:publish --tag=amyla-insights-config
+composer require amyla/laravel-insights:^0.2.0
 php artisan vendor:publish --tag=amyla-insights-migrations
 php artisan migrate
 ```
 
-Laravel discovers the service provider automatically. Publish the migrations once. The middleware and schedule are opt-in.
+Laravel discovers the service provider automatically. Publish the migrations once. Existing 0.1 installations can keep their settings and v1 reports. See [switching protocols](docs/operations.md#upgrading-from-01) before removing old configuration.
 
-When upgrading an older installation, [review existing data first](docs/operations.md#upgrading-an-unscoped-outbox).
+## Start locally
 
-## Map your application
+Set `APP_ENV=local` and use the application's actual local DNS name in `APP_URL`. This example uses a local shop.
 
-Edit the following entries in `config/insights.php`. Keep the switch, credential and exclusion settings from the published file. All values below are examples.
-
-```php
-'project' => 'example-shop',
-'live_origin' => 'https://collector.example.org',
-'sites' => ['example.com'],
-'hosts' => [
-    'example.com' => 'example.com',
-    'www.example.com' => 'example.com',
-],
-'pages' => ['home', 'product'],
-'routes' => ['home' => 'home', 'products.show' => 'product'],
-'contact_routes' => ['contact.submit'],
-'referrers' => ['search.example.org'],
-'countries' => ['FR', 'GB'],
+```dotenv
+APP_URL=https://shop.example.test
+AMYLA_INSIGHTS_PROJECT=example-shop
+AMYLA_INSIGHTS_ENABLED=true
 ```
 
-Use one project per configuration. Match the receiver's vocabulary exactly. Routes and hosts are literal lookup keys. Only approved page categories and sites can be stored. In production the incoming request must use HTTPS and the host must equal its configured site or its `www.` alias. Configure trusted proxies and hosts in your app.
-
-In `bootstrap/app.php`, add this line inside your existing `withMiddleware` callback, or attach the middleware to selected routes.
+In `bootstrap/app.php`, add this line inside the existing `withMiddleware` callback, or attach the middleware to selected public routes.
 
 ```php
 $middleware->web(append: [\Amyla\Insights\Http\Middleware\TrackPageview::class]);
 ```
 
-After the contact handler has confirmed a successful action, call `\Amyla\Insights\Insights::contactSucceeded();` on that POST request. A successful response or a 302/303 redirect must follow. No form fields are passed to the package.
+Visit a page with a browser and run `php artisan insights:status`. Local delivery is optional and restricted to loopback. Review the [production steps](docs/operations.md#production-activation) before enabling any live data.
 
-For a local check, set `AMYLA_INSIGHTS_ENABLED=true` with `APP_ENV=local` and add a local hostname to the host map. Visit a mapped route with a browser, then run `php artisan insights:status`. Local delivery is optional and restricted to loopback.
+## Sites and routes
 
-## Storage
+One project can contain several domains. By default the host in `APP_URL` supplies the canonical site. An initial `www.` is removed. To set multiple sites, publish the optional configuration with `php artisan vendor:publish --tag=amyla-insights-config` and edit the relevant entries in `config/insights.php`.
 
-`AMYLA_INSIGHTS_DRIVER=database` is the default and the only supported driver in this release. It uses Laravel's default database connection. Changing `CACHE_STORE` or clearing the application cache leaves counts and delivery state intact. Existing project-scoped installations can keep their migrations and settings.
+```php
+'sites' => ['example.com', 'example.org'],
+```
 
-On PostgreSQL an ordinary repeat visit locks the existing row and updates it in two statements within one transaction. SQLite acquires its write lock before reading the counters. See [storage and concurrency](docs/operations.md#storage-and-concurrency) for details.
+Each domain also accepts its exact `www.` alias. An empty list disables all sites. Configure trusted hosts and proxies in the application. Production requests must use HTTPS. Configure the same canonical sites at the receiver.
 
-## What gets counted
+A request to `/products/42?ref=summer` matching the named route `products.show` counts under `products.show /products/{product}`. Unnamed routes use just their URI template. The package never fills placeholders with request values. Use stable public route names and templates. Keep private routes outside the middleware or add them to `except`.
 
-The middleware accepts successful HTML navigations to named GET routes. It ignores common bots, previews, prefetches, AJAX navigations, excluded paths and requests with DNT or GPC set to 1. Reloads count again. Bot detection is approximate.
+## Custom events
 
-Reports contain counts by page, referring domain category, country category, device category and browser family. Contacts are a separate total. Unknown values fall back to `other`. Missing or internal referrers count as `direct`. Countries require an explicitly configured, trusted server-side request attribute. The package does no IP lookup.
+Call the helper after the application has confirmed an action. Pass a fixed event name without any input, user identifier, amount or other properties.
 
-The package sets no tracking cookies and stores no raw URLs, IPs, user agents, identifiers or message contents. It cannot measure unique visitors or sessions. Review small counts, logging, consent and retention for your deployment.
+```php
+use Amyla\Insights\Insights;
 
-## Delivery and operations
+Insights::event('newsletter.subscribed');
+```
 
-Read [Operations and the v1 protocol](docs/operations.md) before enabling production. It covers the independent HTTPS origin pin, secret provisioning, closed-day scheduling, retry behaviour, retention and incident handling. The package never schedules a job automatically.
+The terminating middleware counts each name once on a successful response or a 302/303 redirect. Events are independent of page views. A POST can report several actions with zero views. The name `contact.submitted` preserves the receiver's contact comparison. The old `Insights::contactSucceeded()` call also works.
+
+For a console worker handling a confirmed renewal, call the following in the same database transaction that applies the business change exactly once.
+
+```php
+Insights::recordEvent('subscription.renewed', 'example.com');
+```
+
+Pass a canonical configured site. The worker API writes immediately and participates in the default connection's transaction. Applications must enforce consent and deduplicate inbound webhooks or job retries before calling it. Replaying a delivery of an already counted day is safe.
+
+## Data and storage
+
+The middleware accepts successful HTML GET navigations. It ignores common bots, previews, prefetches, AJAX navigations, excluded paths and requests with DNT or GPC set to 1. Reloads count again. Bot detection is approximate.
+
+Reports contain independent totals by page, referring host, country, device and browser family, plus event counts. External referrers retain their full DNS host, including subdomains. Missing or internal referrers count as `direct`. Malformed or unavailable values become `other`. Only the country code or `other` enters the country totals.
+
+In v2, `AMYLA_INSIGHTS_COUNTRY_PROVIDER=auto` tries a trusted application attribute, an explicitly trusted proxy header and an optional local country database in that order. Headers are disabled by default. No database is bundled or fetched automatically. Without a usable source the view counts under `other`.
+
+The [amyla/ip-lookup](https://packagist.org/packages/amyla/ip-lookup) dependency supplies the offline reader and deployment CLI. To enable local lookups, supply your own country MMDB or review the provider's license for your use case and run `vendor/bin/ip-lookup install iplocate` during deployment. Lookups stay on the application server. Use `attribute` to skip headers and IP lookups, or `off` to skip country detection. See [country sources and deployment](docs/operations.md#country-source).
+
+The package sets no tracking cookies. It does not store or send IP addresses, resolved URLs, query strings, raw user agents or form fields. Route metadata, event names, subdomains and small counts may still reveal sensitive information. Review collection, consent, retention and logging for your deployment.
+
+`AMYLA_INSIGHTS_DRIVER=database` uses Laravel's default connection. One row holds the counters, revisions and delivery state for each environment, project, site and UTC day. Changing `CACHE_STORE` leaves that data intact. See [operations and wire contracts](docs/operations.md) for scheduling, concurrency, retries and recovery.
 
 ## Development
 
