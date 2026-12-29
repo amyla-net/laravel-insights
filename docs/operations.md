@@ -130,6 +130,50 @@ The application can estimate daily visitors and sessions without changing the ex
 - Run the scheduler every minute and verify finalization at least every 15 minutes. On the first run after midnight, the sender or `insights:prune` saves the final aggregate and deletes the private rows. The outbox lock serializes updates with visitor state. A late acknowledgement can cover only its claimed revision. Measurement does not depend on a successful delivery.
 - A stopped scheduler or database outage can delay erasure. Check for overdue measurement warnings and run `php artisan insights:prune` on recovery. Review retention independently in logs and backups. Never restore temporary tables alongside an older outbox. If the private state is lost, finalization reports unavailable coverage.
 
+## Optional session analysis
+
+Enable this extension only after confirming receiver support. It uses the two existing v3 measurement tables. The default `measurement.analysis` value is null. A v3 project can enable the four additional breakdowns by configuring only a versioned `definition`. For named segments, add the following settings under `measurement` in `config/insights.php`, alongside `goals` and `funnel`.
+
+```php
+'analysis' => [
+    'definition' => 'acquisition.v1',
+    'referrers' => [
+        'news.example.org' => ['channel' => 'email', 'source' => 'newsletter'],
+    ],
+    'campaigns' => [[
+        'match' => ['utm_source' => 'SpringTeam', 'utm_medium' => 'cpc', 'utm_campaign' => 'March2027'],
+        'labels' => ['channel' => 'paid', 'source' => 'google', 'utm_campaign' => 'spring'],
+    ]],
+    'segments' => [
+        'direct.v1' => ['channel' => 'direct'],
+        'newsletter.v1' => ['source' => 'newsletter'],
+        'spring.v1' => ['channel' => 'paid', 'utm_campaign' => 'spring', 'page' => 'contact /contact'],
+    ],
+],
+```
+
+Run `php artisan insights:doctor` before activation. Change the definition and the affected segment names when changing classifications, goals, funnel steps or filters. Apply changes at a UTC day boundary. Each site's first eligible page freezes that day's rules. The name `all` is reserved for the unfiltered day. Definition, segment and alias names follow the [event grammar](#wire-contract-v2).
+
+### First touch
+
+The first page of each session determines the source. A later referral or campaign URL leaves the active session unchanged. A new session receives its own source, including a direct return on the same day. Ordinary referrer counts still describe each individual request. Only the opted-in, assigned sessions contribute to these extra breakdowns.
+
+- A campaign must match the complete set of supplied UTM tags with case-sensitive values. The supported names are `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term`. Use fixed values of at most 64 ASCII letters, digits, dots, underscores or hyphens, beginning with a letter or digit. Labels require `channel` and `source`. A tag alias may be included only for a tag in the match. The application stores a lookup digest of the approved combination and the reviewed aliases. Query strings, free text and click IDs stay out of visitor state and reports.
+- Repeated tags, arrays, unknown UTM names, unapproved combinations or a query longer than 8 KiB produce the `other` classification. Unrelated query parameters are ignored. Without UTM tags, configured referral hosts match exactly. The defaults recognize Google and Bing on their bare and `www` .com hosts and DuckDuckGo on its bare .com host as organic. Other external hosts are referrals with source `other`. Missing or internal referrers are direct. Invalid referrers count as `other`.
+- Configure at most 64 referral hosts, 64 campaign definitions and 16 segments. Each segment requires an exact, nonempty combination of `channel`, `source`, the five UTM aliases, `entry`, `exit` or `page`. Supported channels are `direct`, `organic`, `social`, `paid`, `referral`, `email` and `other`. Route values are exact page keys. Browser, device, country, user identifiers and customer-specific search terms are excluded from these selectors.
+
+### What each group measures
+
+Every criterion in a segment must hold for the same session. Entry and exit are the first and last route keys. A page criterion selects sessions containing that route. It retains the whole session's entrance, exit, assigned request hours, pageviews, duration and bounce. The page audience list for this selection contains only the requested page. A success before that page was reached cannot be attributed to the selected page.
+
+Each matching visitor contributes once per segment per UTC day. Multiple sessions can count for the same visitor. A visitor returning via another source can appear in both groups. Only the session in which the goal occurred receives its conversion. Never sum groups, pages or hours to calculate unique visitors. The application retains bounded local counters, page membership sets and active-session markers until cleanup. It never keeps an ordered page history.
+
+- `entries` and `exits` count sessions. `hours` counts assigned requests including reloads in UTC buckets `00` through `23`. `page_visitors` counts distinct estimated visitors per route.
+- Each visible group needs at least five distinct visitors. Temporary counters group sessions by exactly which filters matched. They keep only the number of sessions for each combination, including sessions that matched none. The sender checks that each visible combination has at least five sessions from five distinct visitors. It also checks visitor overlap across filters and the unselected remainder of mutually exclusive segments. Unsafe overlaps can suppress the segment list.
+- A page, entry or exit criterion must include its full matching count. A withheld entry, exit or hour bucket withholds that entire segment breakdown. Conversion and funnel checks also protect the people or sessions left outside each step. If a returning visitor converts in another session, some segment comparisons can remain unavailable. A missing value cannot establish a zero.
+- These checks reduce disclosure risk. They cannot guarantee anonymity, especially when combining multiple reports, ordinary page totals and outside knowledge. Review the selected groups and the data available to recipients before deployment.
+- Each route map is limited to 128 keys. The active-session and daily analysis counters each have a 64 KiB budget per visitor. More than 64 session membership combinations per visitor or 1,024 distinct membership combinations per day, incomplete counters, excess keys or an analysis block that takes the envelope above 2 MiB can withhold the entire optional block. The independent v3 totals remain available. The [v2 wire limit](#wire-contract-v2) still applies to the remaining report.
+
 ## Production activation
 
 1. Configure the project, canonical domains and exclusions, run the migrations and verify your host and proxy configuration. Use `APP_ENV=production` and `APP_DEBUG=false`. Staging and unrecognised environments are disabled.
@@ -193,6 +237,8 @@ For a complete day, a valid measurement object can look like this.
 
 The example requires at least 24 total views, compatible browser totals and at least five `contact.submitted` events. Browser versions count assigned requests, conversions count distinct converted visitors, and funnel steps count sessions. Version and conversion maps are always objects, including `{}` when withheld. Each has at most 64 entries. The optional funnel contains two to eight nonincreasing counts. A disclosed group needs at least five visitors. Details are withheld when a subtraction would reveal a positive remainder below five. These safeguards apply to the additional measurement object. They do not suppress the ordinary v2 categories.
 
+A complete measurement may additionally contain `analysis` with its `definition`, the four [breakdown maps](#what-each-group-measures) and a `segments` object. Each segment includes its `filters`, the six numeric measurement fields, `conversions`, the four maps and an optional `funnel`. Empty maps are JSON objects. Only the unfiltered measurement may report browser versions. The sender produces this block once at UTC closure. The source checkout includes a synthetic example in `tests/Fixtures/analysis-v3.json` generated from the configuration above.
+
 ## Wire contract v2
 
 POST JSON to `/api/v2/apps/{project}/analytics/daily` with the project Bearer credential. The maximum encoded body is 2 MiB. The sender blocks an oversized snapshot for review and never silently truncates categories. Monitor the size and cardinality of high-traffic sites. Daily reports include the same five balanced view dimensions as v1 plus an independent `events` object. Use an empty object for each empty map.
@@ -254,5 +300,5 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 ## Integration tests
 
 - For `composer test:postgres`, use a disposable PostgreSQL database named `amyla_insights_ci` on loopback with user `postgres`, `AMYLA_TEST_PG_PASSWORD`, optional `AMYLA_TEST_PG_PORT`, PDO PostgreSQL and PCNTL. The test uses an isolated table prefix.
-- For `composer test:lab`, run an empty compatible v1, v2 and v3 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
+- For `composer test:lab`, run an empty compatible v1, v2 and v3 receiver supporting session analysis and the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
 - The production client is isolated from global HTTP middleware and events. In tests call `Http::preventStrayRequests()` before resolving the client and fake the bound `LiveHttp` instance separately.

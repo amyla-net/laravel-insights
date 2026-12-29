@@ -55,7 +55,16 @@ final class Measurement
             }
         }
 
-        return ['goals' => $goals, 'funnel' => $funnel];
+        $rules = ['goals' => $goals, 'funnel' => $funnel];
+        $analysis = config('insights.measurement.analysis');
+        if ($analysis !== null) {
+            $rules['analysis'] = AnalysisRules::compile($analysis);
+            if ($rules['analysis'] === null) {
+                return null;
+            }
+        }
+
+        return $rules;
     }
 
     private static function installed(): bool
@@ -111,7 +120,7 @@ final class Measurement
                 $totals['events'][$name] = ($totals['events'][$name] ?? 0) + 1;
             }
             if ($day === Date::today('UTC')->toDateString()) {
-                $this->attribute($request, $site, $day, $at->getTimestamp(), $dimensions['pages'] ?? null, $events, $totals['views']);
+                $this->attribute($request, $site, $day, $at->getTimestamp(), $dimensions, $events, $totals['views']);
                 $totals['measurement'] = ['state' => 'pending'];
             }
 
@@ -119,8 +128,9 @@ final class Measurement
         });
     }
 
-    private function attribute(Request $request, string $site, string $day, int $time, ?string $page, array $events, int $views): void
+    private function attribute(Request $request, string $site, string $day, int $time, ?array $dimensions, array $events, int $views): void
     {
+        $page = $dimensions['pages'] ?? null;
         $scope = ['environment' => app()->environment(), 'project' => Contract::project(), 'site' => $site, 'day' => $day];
         $days = $this->scope(self::DAYS, $site, $day);
         $current = (clone $days)->lockForUpdate()->first();
@@ -176,7 +186,8 @@ final class Measurement
         }
         $visit = $row ? Visit::load($row) : Visit::start($major === null ? $family : $family.'.'.$major, $rules['funnel']);
         $marker = $page === null ? null : hash_hmac('sha256', "page\0".$request->getPathInfo(), $secret);
-        if (! $visit->observe($time, $page, $marker, $events, $rules)) {
+        $firstTouch = static fn () => AnalysisRules::firstTouch($request, $dimensions['referrers'], $rules['analysis']);
+        if (! $visit->observe($time, $page, $marker, $events, $rules, $firstTouch)) {
             $days->update(['incomplete' => true]);
 
             return;
@@ -226,12 +237,30 @@ final class Measurement
         $totals['measurement'] = ['state' => 'unavailable'];
         if ($current && ! $current->incomplete && $current->visitors > 0) {
             $summary = new MeasurementSummary;
-            foreach ((clone $visitors)->select(['counters', 'visit'])->cursor() as $row) {
-                $summary->add(Visit::load($row));
-            }
             $rules = json_decode($current->rules, true, flags: JSON_THROW_ON_ERROR);
+            $analysis = isset($rules['analysis']) ? new AnalysisSummary($rules['analysis']) : null;
+            foreach ((clone $visitors)->select(['counters', 'visit'])->cursor() as $row) {
+                $visitor = Visit::load($row);
+                $summary->add($visitor);
+                try {
+                    $analysis?->add($visitor->counters);
+                } catch (\TypeError|\ErrorException) {
+                    // Incomplete optional counters cannot block expiry or the independent day totals.
+                    $analysis = null;
+                }
+            }
             $totals['measurement'] = $summary->disclose($totals['browsers'], (int) $current->visitors,
                 (int) $current->tracked_views, $rules['funnel']['name'] ?? null);
+            if ($totals['measurement']['state'] === 'complete' && $analysis !== null) {
+                try {
+                    $breakdowns = $analysis->disclose($totals['measurement'], $totals['pages']);
+                } catch (\TypeError|\ErrorException) {
+                    $breakdowns = null;
+                }
+                if ($breakdowns !== null) {
+                    $totals['measurement']['analysis'] = $breakdowns;
+                }
+            }
         }
         $visitors->delete();
         $days->delete();

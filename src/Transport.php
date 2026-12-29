@@ -43,6 +43,15 @@ final class Transport
                     $payload['measurement'][$key] = (object) $payload['measurement'][$key];
                 }
             }
+            if (isset($payload['measurement']['analysis'])) {
+                $analysis = $payload['measurement']['analysis'];
+                $segments = array_map(static fn (array $group) => self::mapObjects([
+                    ...$group, 'conversions' => (object) $group['conversions'],
+                ]), $analysis['segments']);
+                $payload['measurement'] = [
+                    ...$payload['measurement'], 'analysis' => self::mapObjects([...$analysis, 'segments' => (object) $segments]),
+                ];
+            }
             foreach (Contract::DIMENSIONS as $dimension) {
                 $payload[$dimension] = (object) $payload[$dimension];
             }
@@ -60,6 +69,16 @@ final class Transport
             // The receiver may have committed. Keep exception text and credentials out of the outbox.
             return Delivery::Retry;
         }
+    }
+
+    private static function mapObjects(array $row): array
+    {
+        $objects = [];
+        foreach (array_keys(AnalysisContract::MAPS) as $key) {
+            $objects[$key] = (object) $row[$key];
+        }
+
+        return array_replace($row, $objects);
     }
 
     /** Explicit CLI diagnostic. Never claim or acknowledge a report, even when delivery is enabled. */

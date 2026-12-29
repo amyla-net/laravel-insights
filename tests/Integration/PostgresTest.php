@@ -17,11 +17,12 @@ final class PostgresTest extends TestCase
     {
         yield 'legacy' => [1, 'home', 'contact'];
         yield 'daily measurement' => [3, 'home /', 'articles.show /articles/{post}'];
+        yield 'session analysis' => [3, 'home /', 'articles.show /articles/{post}', true];
         yield 'dynamic' => [2, 'home /', 'articles.show /articles/{post}'];
     }
 
     #[DataProvider('protocols')]
-    public function test_parallel_visits_produce_one_consistent_daily_report(int $version, string $home, string $second): void
+    public function test_parallel_visits_produce_one_consistent_daily_report(int $version, string $home, string $second, bool $analysis = false): void
     {
         $password = getenv('AMYLA_TEST_PG_PASSWORD');
         $this->assertTrue(is_string($password) && $password !== '', 'Use a disposable local PostgreSQL service.');
@@ -59,6 +60,11 @@ final class PostgresTest extends TestCase
             'environment' => 'local', 'project' => 'example-site', 'site' => 'example.org',
             'revision' => 1, 'acknowledged' => 1,
         ]);
+        if ($analysis) {
+            config(['insights.measurement.analysis' => [
+                'definition' => 'parallel.v1', 'segments' => ['direct' => ['channel' => 'direct']],
+            ]]);
+        }
         $this->freezeTime();
         $day = now('UTC')->toDateString();
         $children = [];
@@ -80,7 +86,8 @@ final class PostgresTest extends TestCase
                             ];
                             if ($version === 3) {
                                 $request = Request::create('https://example.org/'.($i % 2 ? 'articles/42' : ''), server: [
-                                    'REMOTE_ADDR' => '8.8.8.8', 'HTTP_USER_AGENT' => 'Mobile Version/17.6 Safari/604.1',
+                                    'REMOTE_ADDR' => $analysis ? '8.8.8.'.($count % 5 + 1) : '8.8.8.8',
+                                    'HTTP_USER_AGENT' => 'Mobile Version/17.6 Safari/604.1',
                                 ]);
                                 app(Measurement::class)->record($request, 'example.org', now('UTC')->toDateTimeImmutable(), $dimensions, ['article.read']);
                             } else {
@@ -117,14 +124,25 @@ final class PostgresTest extends TestCase
             }
 
             if ($version === 3) {
-                $this->assertDatabaseCount('amyla_insights_visitors', 1);
-                $this->assertDatabaseHas('amyla_insights_measurement', ['visitors' => 1, 'tracked_views' => 40]);
+                $people = $analysis ? 5 : 1;
+                $this->assertDatabaseCount('amyla_insights_visitors', $people);
+                $this->assertDatabaseHas('amyla_insights_measurement', ['visitors' => $people, 'tracked_views' => 40]);
                 $this->travel(1)->day();
                 app(Measurement::class)->purge();
                 $this->assertDatabaseEmpty('amyla_insights_visitors');
                 $this->assertDatabaseEmpty('amyla_insights_measurement');
                 $totals = DB::table('amyla_insights_days')->where('day', $day)->value('totals');
-                $this->assertSame(['state' => 'suppressed'], json_decode($totals, true)['measurement']);
+                $closed = json_decode($totals, true, flags: JSON_THROW_ON_ERROR)['measurement'];
+                if ($analysis) {
+                    $group = $closed['analysis']['segments']['direct'];
+                    $this->assertSame(5, $group['visitors']);
+                    $this->assertSame(5, $group['sessions']);
+                    $this->assertSame(40, $group['tracked_views']);
+                    $this->assertSame([now('UTC')->format('H') => 40], $group['hours']);
+                    $this->assertEquals([$home => 5, $second => 5], $group['page_visitors']);
+                } else {
+                    $this->assertSame(['state' => 'suppressed'], $closed);
+                }
 
                 return;
             }

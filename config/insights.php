@@ -25,6 +25,8 @@ return [
         'goals' => ['contact.submitted'],
         'funnel' => null,
         'exclude_attribute' => null,
+        // Optional versioned session analysis. See docs/operations.md for the reviewed selectors.
+        'analysis' => null,
     ],
 
     // Canonical domains also accept www. By default use the host from APP_URL.

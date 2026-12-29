@@ -1,0 +1,49 @@
+{
+    "schema_version": 3,
+    "revision": 2,
+    "date": "2026-12-28",
+    "site": "amyla.net",
+    "views": 40,
+    "pages": {"home /": 20, "contact /contact": 20},
+    "referrers": {"direct": 30, "google.com": 10},
+    "countries": {"DE": 30, "other": 10},
+    "devices": {"mobile": 20, "desktop": 20},
+    "browsers": {"chrome": 20, "safari": 20},
+    "events": {"contact.submitted": 10},
+    "measurement": {
+        "state": "complete",
+        "visitors": 20,
+        "tracked_views": 40,
+        "pageviews": 40,
+        "sessions": 20,
+        "bounces": 0,
+        "duration_seconds": 2400,
+        "browser_versions": {"chrome.142": 20, "safari.18": 20},
+        "conversions": {"contact.submitted": 10},
+        "funnel": {"name": "contact.v1", "steps": [20, 20, 10]},
+        "analysis": {
+            "definition": "acquisition.v1",
+            "entries": {"home /": 20},
+            "exits": {"contact /contact": 20},
+            "hours": {"09": 20, "10": 20},
+            "page_visitors": {"home /": 20, "contact /contact": 20},
+            "segments": {
+                "spring.v1": {
+                    "filters": {"channel": "paid", "utm_campaign": "spring", "page": "contact /contact"},
+                    "visitors": 10,
+                    "tracked_views": 20,
+                    "pageviews": 20,
+                    "sessions": 10,
+                    "bounces": 0,
+                    "duration_seconds": 1200,
+                    "conversions": {"contact.submitted": 5},
+                    "funnel": {"name": "contact.v1", "steps": [10, 10, 5]},
+                    "entries": {"home /": 10},
+                    "exits": {"contact /contact": 10},
+                    "hours": {"09": 10, "10": 10},
+                    "page_visitors": {"contact /contact": 10}
+                }
+            }
+        }
+    }
+}

@@ -12,10 +12,13 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Tests\DatabaseTestCase;
+use Tests\Fixtures\AnalysisDay;
 
 /** Opt in only with a fresh, isolated Rust lab on loopback. */
 final class RustLabTest extends DatabaseTestCase
 {
+    use AnalysisDay;
+
     private function labOrigin(): string
     {
         $port = filter_var(getenv('AMYLA_TEST_LAB_PORT') ?: '8001', FILTER_VALIDATE_INT, [
@@ -223,5 +226,19 @@ final class RustLabTest extends DatabaseTestCase
         ], $totals['measurement']);
         $report = ['schema_version' => 3, 'revision' => 21, 'site' => $site, 'date' => $day, ...$totals];
         $this->assertSame(Delivery::Duplicate, app(Transport::class)->send($report));
+    }
+
+    public function test_v3_approved_campaign_and_page_segment_round_trip(): void
+    {
+        $token = getenv('AMYLA_TEST_LAB_TOKEN');
+        $this->assertTrue(is_string($token) && preg_match('/\Aweb_[0-9a-f]{64}\z/', $token) === 1,
+            'Start a disposable local Rust lab and provide its test token.');
+        config([
+            'insights.project' => getenv('AMYLA_TEST_LAB_PROJECT') ?: 'example-site',
+            'insights.send_enabled' => true,
+            'insights.origin' => $this->labOrigin(),
+            'insights.token' => $token,
+        ]);
+        $this->runAnalysisDay(getenv('AMYLA_TEST_LAB_SITE') ?: 'example.org');
     }
 }

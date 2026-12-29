@@ -6,7 +6,7 @@ namespace Amyla\Insights;
 
 /**
  * Temporary counters for one estimated visitor on one UTC day.
- * Only the last page marker and a step number survive between requests.
+ * Active state keeps a last-page marker and bounded aggregates for reviewed filters.
  *
  * @internal
  */
@@ -41,7 +41,7 @@ final class Visit
     }
 
     /** @param  list<string>  $events */
-    public function observe(int $time, ?string $page, ?string $marker, array $events, array $rules): bool
+    public function observe(int $time, ?string $page, ?string $marker, array $events, array $rules, ?callable $firstTouch = null): bool
     {
         if ($this->visit !== null) {
             if ($time < $this->visit['seen']) {
@@ -57,6 +57,10 @@ final class Visit
             $this->counters['tracked_views']++;
             if ($this->visit === null) {
                 $this->visit = ['start' => $time, 'last' => $time, 'marker' => null, 'views' => 0, 'step' => 0];
+                if (isset($rules['analysis']) && $firstTouch !== null && ($this->counters['analysis'] ?? null) !== false) {
+                    $this->visit['analysis'] = VisitAnalysis::begin($rules['analysis']['segments'], $firstTouch(), $page);
+                    $this->visit['analysis']['goal'] = $funnel['goal'] ?? null;
+                }
             }
             // Reloads count as requests but never extend the session or advance a funnel.
             if ($marker === null || $marker !== $this->visit['marker']) {
@@ -70,7 +74,12 @@ final class Visit
         }
         if ($this->visit !== null) {
             $this->visit['seen'] = $time;
-            foreach (array_intersect($events, $rules['goals']) as $event) {
+            $goals = array_intersect($events, $rules['goals']);
+            if (isset($this->visit['analysis']) && ! VisitAnalysis::observe($this->visit['analysis'], $time, $page, $goals)) {
+                unset($this->visit['analysis']);
+                $this->counters['analysis'] = false;
+            }
+            foreach ($goals as $event) {
                 $this->counters['converted'][$event] = true;
                 if ($funnel !== null && $event === $funnel['goal'] && $this->visit['step'] === count($funnel['pages'])) {
                     $this->visit['step']++;
@@ -87,6 +96,14 @@ final class Visit
             return;
         }
 
+        if (isset($this->visit['analysis'])) {
+            try {
+                VisitAnalysis::close($this->counters, $this->visit);
+            } catch (\TypeError|\ErrorException) {
+                // Incomplete optional session state must never change the independent base counters.
+                $this->counters['analysis'] = false;
+            }
+        }
         $this->counters['sessions']++;
         $this->counters['pageviews'] += $this->visit['views'];
         $this->counters['duration_seconds'] += $this->visit['last'] - $this->visit['start'];

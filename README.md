@@ -28,6 +28,8 @@ The default schema remains v2. Legacy configurations retain v1. The [v3 setup gu
 
 With explicit v3 opt-in the application estimates visitors, sessions, bounces and duration for one site and UTC day at a time. A configured goal can also report converted visitors and one ordered funnel. Current-day reports contain only the existing daily totals and a pending flag. Small groups and unavailable estimates stay hidden after finalization.
 
+[Session analysis](docs/operations.md#optional-session-analysis) is a separate opt-in within v3. It adds entry and exit route patterns, assigned requests per UTC hour, distinct visitors per route and up to 16 explicitly selected groups. Review the exact traffic sources and campaign aliases before enabling it. An account can compare a campaign with a page selection only if the application has counted that combination.
+
 Review the new temporary pseudonymous data and your backup and logging policies before opting in. Keep cleanup running every 15 minutes even while sending is paused. Confirm that your receiver supports v3 first.
 
 ## Collection and delivery

@@ -28,7 +28,11 @@ final class MeasurementSummary
     public function add(Visit $visitor): void
     {
         $visitor->close();
-        $row = $visitor->counters;
+        $this->addCounters($visitor->counters);
+    }
+
+    public function addCounters(array $row): void
+    {
         $this->totals['visitors']++;
         foreach (['tracked_views', 'pageviews', 'sessions', 'bounces', 'duration_seconds'] as $name) {
             $this->totals[$name] += $row[$name];
@@ -102,6 +106,17 @@ final class MeasurementSummary
         }
 
         return $this->steps !== [];
+    }
+
+    public function segment(?string $funnel): ?array
+    {
+        $out = $this->disclose([], $this->totals['visitors'], $this->totals['tracked_views'], $funnel);
+        if ($out['state'] !== 'complete') {
+            return null;
+        }
+        unset($out['state'], $out['browser_versions']);
+
+        return $out;
     }
 
     public function disclose(array $browsers, int $expectedVisitors, int $expectedViews, ?string $funnel): array

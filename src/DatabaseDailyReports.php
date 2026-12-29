@@ -204,6 +204,11 @@ final class DatabaseDailyReports implements DailyReports
         if (($payload['schema_version'] ?? null) !== 3 || ! Contract::valid($payload, archived: true)) {
             throw new LogicException('Invalid measurement totals.');
         }
+        // Drop the optional block as a unit before persisting a revision that would exceed the wire limit.
+        if (isset($payload['measurement']['analysis'])
+            && strlen(json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) > 2_097_152) {
+            unset($totals['measurement']['analysis']);
+        }
         $this->row($site, $day)->update([
             'totals' => json_encode($totals, JSON_THROW_ON_ERROR), 'revision' => $revision,
         ]);

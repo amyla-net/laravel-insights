@@ -230,28 +230,14 @@ final class Contract
             return count($record) === 1;
         }
         $hasFunnel = array_key_exists('funnel', $record);
-        if ($state !== 'complete' || count($record) !== ($hasFunnel ? 10 : 9)) {
+        $hasAnalysis = array_key_exists('analysis', $record);
+        if ($state !== 'complete' || count($record) !== 9 + (int) $hasFunnel + (int) $hasAnalysis
+            || ! self::metrics($record, $data['views'])) {
             return false;
-        }
-        foreach (['visitors', 'tracked_views', 'pageviews', 'sessions', 'bounces'] as $name) {
-            if (! self::count($record[$name] ?? null)) {
-                return false;
-            }
         }
         $visitors = $record['visitors'];
         $sessions = $record['sessions'];
-        $pageviews = $record['pageviews'];
         $tracked = $record['tracked_views'];
-        $bounces = $record['bounces'];
-        $duration = $record['duration_seconds'] ?? null;
-        if ($visitors < 5 || $visitors > $sessions || $sessions > $pageviews || $pageviews > $tracked
-            || $tracked > $data['views'] || $bounces > $sessions || $pageviews < 2 * $sessions - $bounces
-            || ($bounces === $sessions && $pageviews !== $sessions)
-            || ! is_int($duration) || $duration < 0 || $duration > 1799 * ($pageviews - $sessions)
-            || $duration > 86_399 * $visitors) {
-            return false;
-        }
-
         $versions = $record['browser_versions'] ?? null;
         $conversions = $record['conversions'] ?? null;
         if (! is_array($versions) || count($versions) > 64 || ! is_array($conversions) || count($conversions) > 64) {
@@ -280,15 +266,43 @@ final class Contract
             }
         }
 
-        return ! $hasFunnel || self::funnel($record['funnel'], $sessions);
+        return (! $hasFunnel || self::funnel($record['funnel'], $sessions))
+            && (! $hasAnalysis || AnalysisContract::valid($record['analysis'], $record, $data['pages']));
     }
 
-    private static function safeDifference(int $total, int $count): bool
+    /** @internal */
+    public static function metrics(array $record, int $views): bool
+    {
+        foreach (['visitors', 'tracked_views', 'pageviews', 'sessions', 'bounces'] as $name) {
+            if (! self::count($record[$name] ?? null)) {
+                return false;
+            }
+        }
+        $visitors = $record['visitors'];
+        $sessions = $record['sessions'];
+        $pageviews = $record['pageviews'];
+        $tracked = $record['tracked_views'];
+        $bounces = $record['bounces'];
+        $duration = $record['duration_seconds'] ?? null;
+        if ($visitors < 5 || $visitors > $sessions || $sessions > $pageviews || $pageviews > $tracked
+            || $tracked > $views || $bounces > $sessions || $pageviews < 2 * $sessions - $bounces
+            || ($bounces === $sessions && $pageviews !== $sessions)
+            || ! is_int($duration) || $duration < 0 || $duration > 1799 * ($pageviews - $sessions)
+            || $duration > 86_399 * $visitors) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /** @internal */
+    public static function safeDifference(int $total, int $count): bool
     {
         return $total === $count || $total - $count >= 5;
     }
 
-    private static function funnel(mixed $funnel, int $sessions): bool
+    /** @internal */
+    public static function funnel(mixed $funnel, int $sessions): bool
     {
         if (! is_array($funnel) || count($funnel) !== 2 || ! is_string($funnel['name'] ?? null)
             || ! self::event($funnel['name']) || ! is_array($funnel['steps'] ?? null)
