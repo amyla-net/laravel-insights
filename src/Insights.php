@@ -53,7 +53,13 @@ final class Insights
     /** True when this environment and the capture switch permit counting. */
     public static function enabled(): bool
     {
-        return config('insights.enabled') === true && self::storageAllowed();
+        return config('insights.enabled') === true && self::storageAllowed() && ! self::hasObsoleteLiveSwitch();
+    }
+
+    /** @internal A pre-0.3 config cache may have relied on the extra gate to prevent live capture. */
+    public static function hasObsoleteLiveSwitch(): bool
+    {
+        return app()->isProduction() && config()->has('insights.live_enabled');
     }
 
     /**
@@ -76,11 +82,14 @@ final class Insights
             return false;
         }
 
-        return match (app()->environment()) {
-            'local', 'testing' => config('insights.live_enabled', false) === false,
-            'production' => config('app.env') === 'production'
-                && config('app.debug') === false
-                && config('insights.live_enabled') === true,
+        $environment = app()->environment();
+        if (config('app.env') !== $environment) {
+            return false;
+        }
+
+        return match ($environment) {
+            'local', 'testing' => true,
+            'production' => config('app.debug') === false,
             default => false,
         };
     }

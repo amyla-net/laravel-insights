@@ -47,6 +47,9 @@ final class ConfigurationTest extends DatabaseTestCase
     {
         $defaults = require __DIR__.'/../../config/insights.php';
         config(['insights' => $defaults]);
+        $this->assertFalse(config('insights.enabled'));
+        $this->assertFalse(config('insights.send_enabled'));
+        $this->assertArrayNotHasKey('live_enabled', $defaults);
         $this->assertFalse(Insights::enabled());
         $this->assertNull(Contract::project());
         $this->assertSame('https://insights.amyla.net', config('insights.live_origin'));

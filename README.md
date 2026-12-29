@@ -2,19 +2,31 @@
 
 Count HTML navigations and confirmed business events in Laravel 12. The application stores UTC daily totals locally. An Artisan command delivers revised snapshots to a compatible Amyla Insights receiver. Website requests never contact the receiver.
 
-Collection, production mode and delivery start disabled. No project or credential is bundled. The default production destination is `https://insights.amyla.net`. Delivery requires an independently configured matching origin and a credential for your project. You can pin your own receiver instead.
+Collection and delivery start disabled. No project or credential is bundled. The default production destination is `https://insights.amyla.net`. Delivery requires an independently configured matching origin and a credential for your project. You can pin your own receiver instead.
+
+**Upgrading to 0.3** · First switch off collection and delivery in production. The old production switch no longer protects a deployment that has collection enabled. Follow the [upgrade steps](docs/operations.md#upgrading-to-03) before updating.
 
 ## Install
 
 The v2 client requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12 and a transactional database. The test suite exercises SQLite and PostgreSQL.
 
 ```sh
-composer require amyla/laravel-insights:^0.2.0
+composer require amyla/laravel-insights:^0.3.0
 php artisan vendor:publish --tag=amyla-insights-migrations
 php artisan migrate
 ```
 
-Laravel discovers the service provider automatically. Publish the migrations once. Existing 0.1 installations can keep their settings and v1 reports. See [switching protocols](docs/operations.md#upgrading-from-01) before removing old configuration.
+Laravel discovers the service provider automatically. Publish the migrations once. See [switching protocols](docs/operations.md#upgrading-from-01) before changing any existing v1 reports.
+
+## Collection and delivery
+
+| `AMYLA_INSIGHTS_ENABLED` | `AMYLA_INSIGHTS_SEND_ENABLED` | Behaviour |
+| --- | --- | --- |
+| `false` | either | No new counts or deliveries |
+| `true` | `false` | Store daily totals on the application server |
+| `true` | `true` | Store daily totals and allow the CLI to send pending reports |
+
+Pausing collection or delivery leaves existing totals and pending revisions in place. Keep [scheduled cleanup](docs/operations.md#scheduling-and-hibernation) running to enforce the 180-day retention window. Local and test environments only deliver to loopback.
 
 ## Start locally
 

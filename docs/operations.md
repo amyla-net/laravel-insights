@@ -59,9 +59,18 @@ Middleware and Artisan commands resolve the same `DailyReports` interface throug
 
 On PostgreSQL a repeat visit reads only the totals and revision under a row lock, then updates both. If two writers find no row, the unique key permits one insert. The other writer locks the resulting row and applies its own increment. SQLite ignores row locks, so the first operation remains an insert attempt to acquire a write lock before reading. All five breakdowns and the total change in one transaction. Concurrent requests for the same day still share a row. Monitor transaction time and lock waits under load.
 
+## Upgrading to 0.3
+
+**Breaking change** · In production, `AMYLA_INSIGHTS_ENABLED=true` now opts into capture. This matters even if you previously omitted `AMYLA_INSIGHTS_LIVE_ENABLED` or set it to `false`.
+
+1. Before updating, set `AMYLA_INSIGHTS_ENABLED=false` and `AMYLA_INSIGHTS_SEND_ENABLED=false` in production. Check any application overrides, refresh cached configuration, restart workers and confirm that capture and delivery have stopped.
+2. Remove `AMYLA_INSIGHTS_LIVE_ENABLED` from environment settings and `live_enabled` from published configuration. Install 0.3, rebuild the config cache and restart long-lived processes. An obsolete `insights.live_enabled` key in published or cached configuration blocks production capture and delivery regardless of its value. The old environment variable alone has no effect.
+3. Check `php artisan insights:status` and `php artisan schedule:list`. With a valid project, driver and schema, inspection and cleanup are available even with both switches off. Review pending revisions before re-enabling delivery. Expired revisions are removed on cleanup even when unsent.
+4. Follow [production activation](#production-activation) when ready. The switch change requires no new database migration or wire protocol. On rollback to 0.2, restore its production switch and verify that cleanup resumes.
+
 ## Upgrading from 0.1
 
-The same project-scoped database migrations work for both protocols. Keep the existing configuration and refresh cached configuration after the package update to continue using v1. The presence of any legacy key (`hosts`, `routes`, `pages`, `contact_routes`, `referrers` or `countries`) keeps v1 behaviour, including the category restrictions and the POST route check. An explicit integer `schema_version` of 1 or 2 overrides detection.
+The same project-scoped database migrations work for both protocols. Follow the [0.3 switch migration](#upgrading-to-03) even when retaining v1. The presence of any legacy key (`hosts`, `routes`, `pages`, `contact_routes`, `referrers` or `countries`) keeps v1 behaviour, including the category restrictions and the POST route check. An explicit integer `schema_version` of 1 or 2 overrides detection.
 
 1. Confirm that the receiver supports v2. Review public route metadata and exclusions, referring subdomains, country source and the application's event calls.
 2. Finish the last v1 UTC day. Pause inbound traffic or workers at the day boundary, drain pending revisions with the v1 configuration and check `insights:status`. Do not mix formats in a site-day. The client refuses to reinterpret old counters under a different schema. Restore the old config to process an outstanding v1 report.
@@ -76,18 +85,18 @@ For a nonempty outbox, verify that every environment and site belongs to the sam
 ## Production activation
 
 1. Configure the project, canonical domains and exclusions, run the migrations and verify your host and proxy configuration. Use `APP_ENV=production` and `APP_DEBUG=false`. Staging and unrecognised environments are disabled.
-2. With the necessary approvals, set `AMYLA_INSIGHTS_LIVE_ENABLED=true` and `AMYLA_INSIGHTS_ENABLED=true`. Leave `AMYLA_INSIGHTS_SEND_ENABLED=false`. Check local counting and `php artisan insights:status`.
+2. With the necessary approvals, set `AMYLA_INSIGHTS_ENABLED=true`. Leave `AMYLA_INSIGHTS_SEND_ENABLED=false`. Refresh cached configuration and restart long-lived processes. Check local counting and `php artisan insights:status`.
 3. Review the default `live_origin` of `https://insights.amyla.net` or override it in application code. Independently set `AMYLA_INSIGHTS_ORIGIN` to that exact HTTPS origin. Use a lowercase DNS host with no path, trailing slash, credentials, port, query or fragment. Only pin a receiver you operate or trust. Never derive either setting from a request.
 4. Provision a project-scoped `AMYLA_INSIGHTS_LIVE_TOKEN` through the scheduler's secret store. Use the prefix `web_prd_` followed by 64 cryptographically random lowercase hex characters. The receiver must authenticate the complete credential and authorize the project and sites. Keep it out of source, logs, command arguments, browser code and Laravel configuration.
 5. Enable `AMYLA_INSIGHTS_SEND_ENABLED=true`. Refresh cached configuration and restart long-lived processes after changing settings. Check the command in the actual scheduler environment and verify the first acknowledgement.
 
 Production delivery runs only in the CLI. A process variable takes precedence, including an empty value, which disables delivery. If absent, the sender reads only the live token from the application's environment file using a private phpdotenv repository. Use a literal value. This supports a managed environment file with `config:cache` without copying the live token into configuration. Restrict access to the environment, builds and host. Check redaction in proxies, APM and error reporting.
 
-For local or testing environments leave live mode off. The sender accepts only HTTP or HTTPS on `127.0.0.1` with an optional port, defaulting to `http://127.0.0.1:8001`. Use a disposable `AMYLA_INSIGHTS_TOKEN` with prefix `web_` and 64 random lowercase hex characters. This lab credential can be present in cached configuration. Never reuse live credentials.
+In local and testing environments, the sender accepts only HTTP or HTTPS on `127.0.0.1` with an optional port, defaulting to `http://127.0.0.1:8001`. Use a disposable `AMYLA_INSIGHTS_TOKEN` with prefix `web_` and 64 random lowercase hex characters. This lab credential can be present in cached configuration. Never reuse live credentials.
 
 ## Scheduling and hibernation
 
-For production, register the following in the application's console schedule. Use a shared lock-capable cache for multiple instances and a working Laravel scheduler.
+For production, register the following in the application's console schedule. Use a shared lock-capable cache for multiple instances and a working Laravel scheduler. With either switch off, schedule cleanup at 02:15 UTC. With both on, each delivery run also cleans up expired rows.
 
 ```php
 use Amyla\Insights\Insights;
@@ -165,7 +174,7 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 - Use `php artisan insights:review zero example.com YYYY-MM-DD` only for a verified empty past day. A missing measurement must remain a gap.
 - `php artisan insights:prune` deletes rows older than the current 180-day UTC window, including unsent rows. Each enabled production send also prunes before checking credentials. Nothing is pruned while all jobs are stopped. Manage backups, logs and receiver retention separately.
 - To rotate credentials, pause delivery, wait for in-flight work, provision the new receiver credential and sender secret, reload processes, verify delivery and retire the old credential. Investigate blocked reports after an authentication error.
-- Turn off `AMYLA_INSIGHTS_SEND_ENABLED` to pause sending. Turn off `AMYLA_INSIGHTS_ENABLED` to stop both collection and sending. Keep live mode on for inspection and pruning until the remaining production data has been handled.
+- Turn off `AMYLA_INSIGHTS_SEND_ENABLED` to pause sending. Turn off `AMYLA_INSIGHTS_ENABLED` to stop both collection and sending. Leave scheduled cleanup in place until the remaining production data has been handled.
 
 ## Integration tests
 

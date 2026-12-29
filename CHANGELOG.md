@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 - 2026-12-29
+
+- **Breaking change** · `AMYLA_INSIGHTS_ENABLED` opts into capture, including production. Delivery also requires `AMYLA_INSIGHTS_SEND_ENABLED`. Both default to false. [Disable both switches before upgrading](docs/operations.md#upgrading-to-03) and remove the obsolete live switch.
+- Keep pending report inspection and scheduled cleanup available while capture or delivery is paused. Production still requires debug mode off. The runtime environment must match the configured environment.
+- Block production capture and delivery with a stale `insights.live_enabled` key and explain how to clear it in `insights:status`.
+
 ## 0.2.0 - 2026-12-28
 
 - Discover canonical sites, www aliases and Laravel route templates without per-route configuration.
