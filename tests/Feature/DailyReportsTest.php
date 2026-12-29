@@ -218,9 +218,11 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports->record('example.com', $oldest);
         $this->reports->record('example.com', self::DAY);
         $this->app['env'] = 'local';
+        config(['app.env' => 'local']);
         $this->assertSame([], $this->pending());
         $this->reports->record('example.com', $oldest, self::PAGE);
         $this->app['env'] = 'testing';
+        config(['app.env' => 'testing']);
         $this->assertSame(0, $this->reports->prune());
 
         $this->travelTo('2026-12-27 00:00:00 UTC');
@@ -232,7 +234,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertDatabaseHas('amyla_insights_days', ['environment' => 'local', 'day' => $oldest]);
     }
 
-    public function test_disabled_and_production_settings_prevent_new_activity(): void
+    public function test_disabled_capture_and_mismatched_environment_prevent_new_activity(): void
     {
         $this->reports->record('example.org', self::DAY);
         config(['insights.enabled' => false]);

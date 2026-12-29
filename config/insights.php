@@ -6,9 +6,8 @@ return [
     // Independent of CACHE_STORE. The driver owns both counters and pending deliveries.
     'driver' => env('AMYLA_INSIGHTS_DRIVER', 'database'),
 
-    // Live capture requires an explicit production opt-in in addition to "enabled".
+    // Capture is opt-in. Delivery also requires the capture switch.
     'enabled' => env('AMYLA_INSIGHTS_ENABLED', false),
-    'live_enabled' => env('AMYLA_INSIGHTS_LIVE_ENABLED', false),
     'send_enabled' => env('AMYLA_INSIGHTS_SEND_ENABLED', false),
     'origin' => env('AMYLA_INSIGHTS_ORIGIN', 'http://127.0.0.1:8001'),
     // Lab only. The live sender reads its credential at runtime, outside config:cache.

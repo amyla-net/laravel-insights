@@ -170,7 +170,7 @@ final class MiddlewareTest extends DatabaseTestCase
         Http::assertNothingSent();
     }
 
-    public function test_disabled_or_production_installations_cannot_start_collecting(): void
+    public function test_disabled_or_misconfigured_installations_cannot_start_collecting(): void
     {
         config(['insights.enabled' => false]);
         $this->get('https://example.org/')->assertOk();

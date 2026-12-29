@@ -17,6 +17,9 @@ final class ReportStatus extends Command
 
     public function handle(DailyReports $reports, Transport $transport): int
     {
+        if (Insights::hasObsoleteLiveSwitch()) {
+            $this->warn('Disable capture and delivery, remove insights.live_enabled from published configuration and rebuild the config cache.');
+        }
         $this->line('Capture: '.(Insights::enabled() ? 'enabled' : 'disabled'));
         $this->line('Delivery configured: '.($transport->ready() ? 'yes' : 'no'));
         if (! Insights::storageAllowed()) {

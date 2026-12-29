@@ -51,7 +51,6 @@ final class ProductionTest extends DatabaseTestCase
         config([
             'app.env' => 'production',
             'app.debug' => false,
-            'insights.live_enabled' => true,
             'insights.origin' => self::ORIGIN,
             'insights.send_enabled' => true,
         ]);
@@ -70,7 +69,7 @@ final class ProductionTest extends DatabaseTestCase
         parent::tearDown();
     }
 
-    public function test_live_mode_requires_explicit_opt_in_and_matching_production_settings(): void
+    public function test_production_requires_explicit_capture_and_matching_environment_with_debug_off(): void
     {
         $this->http->fake();
         $transport = app(Transport::class);
@@ -78,8 +77,7 @@ final class ProductionTest extends DatabaseTestCase
         foreach ([
             'app.debug' => [true, null, 'false'],
             'app.env' => ['testing', 'staging'],
-            'insights.live_enabled' => [false, 1, 'true', null],
-            'insights.enabled' => [false, 1, 'true'],
+            'insights.enabled' => [false, 1, 'true', null],
         ] as $key => $invalid) {
             $original = config($key);
             foreach ($invalid as $value) {
@@ -93,9 +91,13 @@ final class ProductionTest extends DatabaseTestCase
 
         foreach (['staging', 'local', 'testing'] as $environment) {
             $this->app['env'] = $environment;
-            config(['app.env' => $environment]);
+            $this->assertFalse(Insights::storageAllowed());
             $this->assertFalse(Insights::enabled());
             $this->assertSame(Delivery::Unavailable, $transport->send($this->sample()));
+            config(['app.env' => $environment]);
+            $this->assertSame($environment !== 'staging', Insights::enabled());
+            $this->assertSame(Delivery::Unavailable, $transport->send($this->sample()));
+            config(['app.env' => 'production']);
         }
         $this->assertDatabaseEmpty('amyla_insights_days');
         $this->http->assertNothingSent();
@@ -276,6 +278,50 @@ final class ProductionTest extends DatabaseTestCase
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-27', 'acknowledged' => 1]);
     }
 
+    public function test_capture_and_sending_can_be_paused_without_disabling_inspection_or_retention(): void
+    {
+        $reports = app(DailyReports::class);
+        $day = Contract::earliest();
+        config(['insights.send_enabled' => false]);
+        $reports->record('example.org', $day);
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->assertDatabaseHas('amyla_insights_days', ['revision' => 1, 'acknowledged' => 0]);
+
+        config(['insights.enabled' => false, 'insights.send_enabled' => true]);
+        $reports->record('example.org', $day);
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->artisan('insights:status')
+            ->expectsOutput('Capture: disabled')
+            ->expectsOutput('Delivery configured: no')
+            ->expectsTable(['Site', 'UTC day', 'Revision', 'State'], [['example.org', $day, 1, 'due']])
+            ->assertSuccessful();
+        $this->http->assertNothingSent();
+        $this->travel(1)->day();
+        $this->artisan('insights:prune')->assertSuccessful();
+        $this->assertDatabaseEmpty('amyla_insights_days');
+    }
+
+    public function test_a_stale_live_switch_blocks_production_activity_but_not_retention(): void
+    {
+        $reports = app(DailyReports::class);
+        $reports->record('example.org', Contract::earliest());
+        foreach ([true, false, null] as $legacy) {
+            config(['insights.live_enabled' => $legacy]);
+            $this->assertFalse(Insights::enabled());
+            $this->assertFalse(app(Transport::class)->ready());
+            $reports->record('example.org', $this->sample()['date']);
+            $this->artisan('insights:send')->assertSuccessful();
+            $this->artisan('insights:status')
+                ->expectsOutput('Disable capture and delivery, remove insights.live_enabled from published configuration and rebuild the config cache.')
+                ->assertSuccessful();
+        }
+        $this->http->assertNothingSent();
+        $this->assertDatabaseCount('amyla_insights_days', 1);
+        $this->travel(1)->day();
+        $this->artisan('insights:prune')->assertSuccessful();
+        $this->assertDatabaseEmpty('amyla_insights_days');
+    }
+
     public function test_a_cold_start_timeout_leaves_the_same_revision_durable_until_later_acknowledgement(): void
     {
         $day = $this->sample()['date'];
@@ -311,10 +357,10 @@ final class ProductionTest extends DatabaseTestCase
         $day = Contract::earliest();
         $reports = app(DailyReports::class);
         $this->app['env'] = 'testing';
-        config(['app.env' => 'testing', 'insights.live_enabled' => false]);
+        config(['app.env' => 'testing']);
         $reports->record('example.org', $day);
         $this->app['env'] = 'production';
-        config(['app.env' => 'production', 'insights.live_enabled' => true]);
+        config(['app.env' => 'production']);
         $reports->record('example.org', $day);
         $this->artisan('insights:status')
             ->expectsTable(['Site', 'UTC day', 'Revision', 'State'], [['example.org', $day, 1, 'due']])
