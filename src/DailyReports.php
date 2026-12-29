@@ -21,9 +21,10 @@ interface DailyReports
     /**
      * Lease each report as it is consumed, never the entire batch up front.
      *
+     * @param  list<string>|null  $sites  Optional managed schedule group.
      * @return iterable<Claim>
      */
-    public function claim(int $limit, bool $completed = false): iterable;
+    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable;
 
     /** @param  Claim  $claim */
     public function settle(array $claim, Delivery $result): void;

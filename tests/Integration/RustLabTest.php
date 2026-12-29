@@ -16,6 +16,16 @@ use Tests\DatabaseTestCase;
 /** Opt in only with a fresh, isolated Rust lab on loopback. */
 final class RustLabTest extends DatabaseTestCase
 {
+    private function labOrigin(): string
+    {
+        $port = filter_var(getenv('AMYLA_TEST_LAB_PORT') ?: '8001', FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1, 'max_range' => 65535],
+        ]);
+        $this->assertIsInt($port);
+
+        return 'http://127.0.0.1:'.$port;
+    }
+
     public function test_laravel_and_rust_agree_on_days_retries_and_corrections(): void
     {
         $token = getenv('AMYLA_TEST_LAB_TOKEN');
@@ -28,7 +38,7 @@ final class RustLabTest extends DatabaseTestCase
             'insights.sites' => [$site, $second],
             'insights.hosts' => [$site => $site, 'www.'.$site => $site, $second => $second],
             'insights.send_enabled' => true,
-            'insights.origin' => 'http://127.0.0.1:8001',
+            'insights.origin' => $this->labOrigin(),
             'insights.token' => $token,
             'insights.country_attribute' => 'lab_country',
         ]);
@@ -81,10 +91,12 @@ final class RustLabTest extends DatabaseTestCase
             'insights.project' => getenv('AMYLA_TEST_LAB_PROJECT') ?: 'example-site',
             'insights.sites' => [$site],
             'insights.send_enabled' => true,
-            'insights.origin' => 'http://127.0.0.1:8001',
+            'insights.origin' => $this->labOrigin(),
             'insights.token' => $token,
             'insights.country_attribute' => 'lab_country',
         ]);
+        $this->artisan('insights:doctor --connect')->assertSuccessful();
+        $this->assertDatabaseEmpty('amyla_insights_days');
         $this->freezeTime();
         $this->travel(-1)->day();
         $date = now('UTC')->toDateString();

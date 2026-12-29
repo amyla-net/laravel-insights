@@ -9,6 +9,7 @@
     <php>
         <env name="APP_ENV" value="testing" force="true"/>
         <env name="DB_CONNECTION" value="testing" force="true"/>
+        <env name="AMYLA_INSIGHTS_SCHEDULE" value="(false)" force="true"/>
         <env name="AMYLA_INSIGHTS_ENABLED" value="(false)" force="true"/>
         <env name="AMYLA_INSIGHTS_SEND_ENABLED" value="(false)" force="true"/>
     </php>

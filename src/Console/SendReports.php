@@ -6,6 +6,7 @@ namespace Amyla\Insights\Console;
 
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\Delivery;
+use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -14,6 +15,7 @@ final class SendReports extends Command
 {
     protected $signature = 'insights:send
                             {--limit=10 : Maximum number of reports per run (1-20)}
+                            {--group= : Run one site group from the managed schedule}
                             {--completed : Only send completed UTC days}';
 
     protected $description = 'Deliver pending daily snapshots to Amyla Insights';
@@ -34,6 +36,17 @@ final class SendReports extends Command
             return self::INVALID;
         }
 
+        $sites = null;
+        if (($group = $this->option('group')) !== null) {
+            $index = filter_var($group, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+            $sites = $index === false ? null : (DeliverySchedule::groups()[$index - 1] ?? null);
+            if ($sites === null || $this->option('completed')) {
+                $this->error('Use a configured schedule group without --completed.');
+
+                return self::INVALID;
+            }
+        }
+
         // A hibernating sender can miss the daily pruning schedule. Expire old
         // rows on the next live run, even while the credential is being rotated.
         if (app()->isProduction()) {
@@ -46,7 +59,7 @@ final class SendReports extends Command
         }
 
         $failed = false;
-        foreach ($reports->claim($limit, $this->option('completed')) as $claim) {
+        foreach ($reports->claim($limit, $this->option('completed'), $sites) as $claim) {
             $result = $transport->send($claim['payload']);
             $reports->settle($claim, $result);
             $this->line(sprintf('%s %s %s', $claim['site'], $claim['day'], $result->value));

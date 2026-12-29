@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use Amyla\Insights\Console\Doctor;
+use Amyla\Insights\Console\InstallInsights;
 use Amyla\Insights\Console\PruneReports;
 use Amyla\Insights\Console\ReportStatus;
 use Amyla\Insights\Console\ReviewReport;
 use Amyla\Insights\Console\SendReports;
 use Amyla\IpLookup\CountryLookup;
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
@@ -43,7 +46,8 @@ final class InsightsServiceProvider extends ServiceProvider
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__.'/../config/insights.php' => config_path('insights.php')], 'amyla-insights-config');
             $this->publishesMigrations([__DIR__.'/../database/migrations' => database_path('migrations')], 'amyla-insights-migrations');
-            $this->commands([SendReports::class, ReportStatus::class, ReviewReport::class, PruneReports::class]);
+            $this->callAfterResolving(Schedule::class, DeliverySchedule::register(...));
+            $this->commands([InstallInsights::class, Doctor::class, SendReports::class, ReportStatus::class, ReviewReport::class, PruneReports::class]);
         }
     }
 }

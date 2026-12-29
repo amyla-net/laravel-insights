@@ -69,6 +69,27 @@ final class ProductionTest extends DatabaseTestCase
         parent::tearDown();
     }
 
+    public function test_only_an_explicit_cli_probe_reaches_the_pinned_v2_check_before_activation(): void
+    {
+        config(['insights.schema_version' => 2, 'insights.enabled' => false, 'insights.send_enabled' => false]);
+        $this->http->fake(fn () => Http::response(['site' => 'example.org', 'project' => 'example-site', 'status' => 'connected']));
+        $this->artisan('insights:doctor')->assertSuccessful();
+        foreach (['insights.origin' => 'https://other.example.org', 'app.debug' => true, 'app.env' => 'staging'] as $key => $value) {
+            $original = config($key);
+            config([$key => $value]);
+            $this->artisan('insights:doctor --connect --site=example.org')->assertFailed();
+            config([$key => $original]);
+        }
+        $this->http->assertNothingSent();
+        $this->artisan('insights:doctor --connect --site=example.org')
+            ->doesntExpectOutputToContain($this->token)->assertSuccessful();
+        $this->http->assertSentCount(1);
+        $this->http->assertSent(fn (Request $request) => $request->url() === self::ORIGIN.'/api/v2/apps/example-site/analytics/check'
+            && $request->hasHeader('Authorization', 'Bearer '.$this->token) && $request->data() === ['site' => 'example.org']);
+        Http::assertNothingSent();
+        $this->assertDatabaseEmpty('amyla_insights_days');
+    }
+
     public function test_production_requires_explicit_capture_and_matching_environment_with_debug_off(): void
     {
         $this->http->fake();

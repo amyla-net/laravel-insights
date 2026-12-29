@@ -1,6 +1,6 @@
 # Laravel Insights
 
-Count HTML navigations and confirmed business events in Laravel 12. The application stores UTC daily totals locally. An Artisan command delivers revised snapshots to a compatible Amyla Insights receiver. Website requests never contact the receiver.
+Count HTML navigations and confirmed business events in Laravel 12 and 13. The application stores UTC daily totals locally. An Artisan command delivers revised snapshots to a compatible Amyla Insights receiver. Website requests never contact the receiver.
 
 Collection and delivery start disabled. No project or credential is bundled. The default production destination is `https://insights.amyla.net`. Delivery requires an independently configured matching origin and a credential for your project. You can pin your own receiver instead.
 
@@ -8,15 +8,19 @@ Collection and delivery start disabled. No project or credential is bundled. The
 
 ## Install
 
-The v2 client requires PHP 8.4 or newer within PHP 8, Laravel 12.66 or newer within Laravel 12 and a transactional database. The test suite exercises SQLite and PostgreSQL.
+This branch supports PHP 8.4 or later within PHP 8, Laravel 12 from 12.66 or Laravel 13 from 13.25, and a transactional database. CI exercises PHP 8.4 and 8.5 with both Laravel versions, SQLite and PostgreSQL.
+
+**Beta branch** · The commands below target the new package version. The published 0.3.0 release supports Laravel 12 only and uses the [manual installation steps](https://github.com/amyla-net/laravel-insights/tree/v0.3.0).
 
 ```sh
-composer require amyla/laravel-insights:^0.3.0
-php artisan vendor:publish --tag=amyla-insights-migrations
+composer require amyla/laravel-insights
+php artisan insights:install --project=example-shop
 php artisan migrate
 ```
 
-Laravel discovers the service provider automatically. Publish the migrations once. See [switching protocols](docs/operations.md#upgrading-from-01) before changing any existing v1 reports.
+Use the project slug from the dashboard or omit `--project` to enter it interactively. The installer publishes migrations, keeps existing files and prints the next steps. Add `--config` to publish the optional configuration. Review the migrations before running them. The installer leaves environment settings and middleware unchanged. Check [existing installations](docs/operations.md#upgrading-from-03) before upgrading.
+
+Set `AMYLA_INSIGHTS_PROJECT`, verify the canonical site and refresh cached configuration. Run `php artisan insights:doctor` for local checks. With a configured receiver and credential, explicitly run `php artisan insights:doctor --connect` to verify access before turning on collection. Select a domain with `--site=example.com` for multi-site projects. [Connection checks](docs/operations.md#connection-checks) send no metrics.
 
 ## Collection and delivery
 
@@ -25,6 +29,8 @@ Laravel discovers the service provider automatically. Publish the migrations onc
 | `false` | either | No new counts or deliveries |
 | `true` | `false` | Store daily totals on the application server |
 | `true` | `true` | Store daily totals and allow the CLI to send pending reports |
+
+For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It sends changed UTC daily totals every 15 minutes when both switches are enabled. Remove any previous manual schedule first. Each revision replaces the previous snapshot, and an unchanged day requires no request.
 
 Pausing collection or delivery leaves existing totals and pending revisions in place. Keep [scheduled cleanup](docs/operations.md#scheduling-and-hibernation) running to enforce the 180-day retention window. Local and test environments only deliver to loopback.
 

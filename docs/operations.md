@@ -59,6 +59,12 @@ Middleware and Artisan commands resolve the same `DailyReports` interface throug
 
 On PostgreSQL a repeat visit reads only the totals and revision under a row lock, then updates both. If two writers find no row, the unique key permits one insert. The other writer locks the resulting row and applies its own increment. SQLite ignores row locks, so the first operation remains an insert attempt to acquire a write lock before reading. All five breakdowns and the total change in one transaction. Concurrent requests for the same day still share a row. Monitor transaction time and lock waits under load.
 
+## Upgrading from 0.3
+
+Keep the existing project, sites and outbox. This version adds no database migration. Check pending revisions with `php artisan insights:status` before and after the upgrade. The installer recognises already published migrations even when Laravel changed their timestamps. If the migration set is partial, or the database contains an outbox with no corresponding files, it stops for manual review. Keep any application-specific middleware and exclusions.
+
+Laravel 12.66+ and Laravel 13.25+ within their respective major versions supply the HTTP client isolation used by this package. Test the upgrade on a copy of the application first. Refresh cached configuration and restart workers. Existing manual schedules continue unchanged. When moving to [managed scheduling](#scheduling-and-hibernation), remove the manual tasks before enabling the new setting. Confirm that the receiver can display today's provisional totals first.
+
 ## Upgrading to 0.3
 
 **Breaking change** · In production, `AMYLA_INSIGHTS_ENABLED=true` now opts into capture. This matters even if you previously omitted `AMYLA_INSIGHTS_LIVE_ENABLED` or set it to `false`.
@@ -85,38 +91,35 @@ For a nonempty outbox, verify that every environment and site belongs to the sam
 ## Production activation
 
 1. Configure the project, canonical domains and exclusions, run the migrations and verify your host and proxy configuration. Use `APP_ENV=production` and `APP_DEBUG=false`. Staging and unrecognised environments are disabled.
-2. With the necessary approvals, set `AMYLA_INSIGHTS_ENABLED=true`. Leave `AMYLA_INSIGHTS_SEND_ENABLED=false`. Refresh cached configuration and restart long-lived processes. Check local counting and `php artisan insights:status`.
-3. Review the default `live_origin` of `https://insights.amyla.net` or override it in application code. Independently set `AMYLA_INSIGHTS_ORIGIN` to that exact HTTPS origin. Use a lowercase DNS host with no path, trailing slash, credentials, port, query or fragment. Only pin a receiver you operate or trust. Never derive either setting from a request.
-4. Provision a project-scoped `AMYLA_INSIGHTS_LIVE_TOKEN` through the scheduler's secret store. Use the prefix `web_prd_` followed by 64 cryptographically random lowercase hex characters. The receiver must authenticate the complete credential and authorize the project and sites. Keep it out of source, logs, command arguments, browser code and Laravel configuration.
-5. Enable `AMYLA_INSIGHTS_SEND_ENABLED=true`. Refresh cached configuration and restart long-lived processes after changing settings. Check the command in the actual scheduler environment and verify the first acknowledgement.
+2. Review the default `live_origin` of `https://insights.amyla.net` or override it in application code. Independently set `AMYLA_INSIGHTS_ORIGIN` to that exact HTTPS origin. Use a lowercase DNS host with no path, trailing slash, credentials, port, query or fragment. Only pin a receiver you operate or trust. Never derive either setting from a request.
+3. Provision a project-scoped `AMYLA_INSIGHTS_LIVE_TOKEN` through the scheduler's secret store. Use the prefix `web_prd_` followed by 64 cryptographically random lowercase hex characters. The receiver must authenticate the complete credential and authorize the project and sites. Keep it out of source, logs, command arguments, browser code and Laravel configuration.
+4. Run [local checks and a connection test](#connection-checks) in the scheduler environment. Keep capture and delivery off until you have approval.
+5. Set `AMYLA_INSIGHTS_ENABLED=true`. Leave `AMYLA_INSIGHTS_SEND_ENABLED=false`. Refresh cached configuration and restart long-lived processes. Check local counting and `php artisan insights:status`.
+6. Enable `AMYLA_INSIGHTS_SEND_ENABLED=true` and configure [scheduling](#scheduling-and-hibernation). Refresh cached configuration and restart long-lived processes after changing settings. Check the first acknowledgement in the scheduler environment.
 
 Production delivery runs only in the CLI. A process variable takes precedence, including an empty value, which disables delivery. If absent, the sender reads only the live token from the application's environment file using a private phpdotenv repository. Use a literal value. This supports a managed environment file with `config:cache` without copying the live token into configuration. Restrict access to the environment, builds and host. Check redaction in proxies, APM and error reporting.
 
 In local and testing environments, the sender accepts only HTTP or HTTPS on `127.0.0.1` with an optional port, defaulting to `http://127.0.0.1:8001`. Use a disposable `AMYLA_INSIGHTS_TOKEN` with prefix `web_` and 64 random lowercase hex characters. This lab credential can be present in cached configuration. Never reuse live credentials.
 
+## Connection checks
+
+`php artisan insights:doctor` checks the project, sites, runtime, driver and database schema locally. Inspect the reported capture and delivery states. Verify middleware placement on selected public routes and confirm that the scheduler actually runs. A local check alone cannot prove delivery.
+
+`php artisan insights:doctor --connect --site=example.com` explicitly requests one credential check. You may omit `--site` for a single configured site. With both switches off, this command still sends the project slug in the path, a bearer token in the authorization header and only `{"site":"example.com"}` in the body to `POST /api/v2/apps/{project}/analytics/check`. The usual origin pin, runtime and credential rules apply. Local tests stay on loopback. The command accepts only HTTP 200 JSON with exactly `{"status":"connected","project":"example-shop","site":"example.com"}` for the requested project and domain. No daily report is created, leased or acknowledged. The endpoint must support v2 connection checks. On failure verify the domain, project status, token, approved origin and receiver version without printing the credential.
+
 ## Scheduling and hibernation
 
-For production, register the following in the application's console schedule. Use a shared lock-capable cache for multiple instances and a working Laravel scheduler. With either switch off, schedule cleanup at 02:15 UTC. With both on, each delivery run also cleans up expired rows.
+Choose a single schedule per sender database. A working Laravel scheduler must run every minute. Use a shared lock-capable cache across instances. On [Laravel Cloud](https://laravel.com/cloud/docs/scheduled-tasks), redeploy after schedule changes and verify `php artisan schedule:list`.
 
-```php
-use Amyla\Insights\Insights;
-use Illuminate\Support\Facades\Schedule;
+**Managed scheduling** · Set `AMYLA_INSIGHTS_SCHEDULE=true` to opt in. Production requires a valid project, driver and database schema. With capture and delivery enabled, the package schedules changed snapshots for each site every 15 minutes in UTC. With either switch off it instead schedules `insights:prune` at 02:15 UTC. Rebuild cached configuration and confirm the registered tasks. Set the schedule option back to false to remove these tasks. Maintain daily cleanup while the database contains retained reports.
 
-if (app()->isProduction() && Insights::storageAllowed()) {
-    if (Insights::enabled() && config('insights.send_enabled') === true) {
-        Schedule::command('insights:send --limit=5 --completed')
-            ->cron('15 */6 * * *')->timezone('UTC')
-            ->onOneServer()->withoutOverlapping(10);
-    } else {
-        Schedule::command('insights:prune')->dailyAt('02:15')->timezone('UTC')
-            ->onOneServer()->withoutOverlapping(10);
-    }
-}
-```
+- A project-specific offset spreads requests across the hour. The package sorts the configured sites and assigns groups of up to 16. Each group runs 96 times per day, with separate start times for different groups. A run can deliver up to 20 snapshots, leaving at least four places for overdue days when today's sites are all active.
+- Today's counts are provisional. A later revision replaces an earlier total, even across a UTC day boundary. A quiet site with no pending revision sends nothing. A missing day is different from a verified zero.
+- Test cold starts, lock contention and timeouts. More frequent runs can prevent hibernation. Allow up to 30 seconds for each production HTTP request, including a five-second connect timeout. The sender verifies TLS and refuses redirects. The schedule is a target cadence. A sleeping receiver, backoff or a missed job can delay updates.
 
-On [Laravel Cloud](https://laravel.com/cloud/docs/scheduled-tasks), redeploy after schedule changes and verify `php artisan schedule:list`. Four runs six hours apart let a sender sleep between jobs. No pending revision means no network request. A production attempt allows five seconds to connect and 30 seconds overall, with TLS verification enabled and redirects disabled. Allow time for five sequential requests and database work. Test an actual cold start before relying on your schedule.
+**Manual scheduling** · Leave `AMYLA_INSIGHTS_SCHEDULE=false` to manage tasks in your application. `insights:send --limit=10` accepts 1 to 20 reports per invocation. Add `--completed` to skip today. Allow room for all domains and delayed days. Each enabled production send also prunes expired rows. Schedule `insights:prune` daily when sending is paused.
 
-Set a batch limit from 1 to 20 reports (default 10). `--completed` excludes today. One HTTP attempt happens outside the database transaction. Each report receives its own two-minute lease immediately before sending. The command settles it before claiming the next report. Timeouts, unusable acknowledgements, 408, 429 and server errors defer another attempt for one minute, doubling up to an hour. The next actual run handles due revisions. Monitor missed schedules, failed runs, pending revisions and counter warnings. A database outage can lose counts. The site response remains independent of delivery.
+Each report receives a two-minute lease and a consistent snapshot in a short database transaction. Delivery runs after commit. The command settles each result before claiming another report. Timeouts, unusable acknowledgements, 408, 429 and server errors defer another attempt for one minute, doubling up to an hour. The next actual run handles due revisions. Monitor missed schedules, failed runs, pending revisions and counter warnings. A database outage can lose counts. The site response remains independent of delivery.
 
 ## Wire contract v2
 
@@ -179,5 +182,5 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 ## Integration tests
 
 - For `composer test:postgres`, use a disposable PostgreSQL database named `amyla_insights_ci` on loopback with user `postgres`, `AMYLA_TEST_PG_PASSWORD`, optional `AMYLA_TEST_PG_PORT`, PDO PostgreSQL and PCNTL. The test uses an isolated table prefix.
-- For `composer test:lab`, run an empty compatible v1 and v2 receiver on loopback port 8001. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
+- For `composer test:lab`, run an empty compatible v1 and v2 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
 - The production client is isolated from global HTTP middleware and events. In tests call `Http::preventStrayRequests()` before resolving the client and fake the bound `LiveHttp` instance separately.

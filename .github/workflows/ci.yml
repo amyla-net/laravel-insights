@@ -10,12 +10,18 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
-    name: Laravel 12 / PHP ${{ matrix.php }}
+    name: Laravel ${{ matrix.laravel }} / PHP ${{ matrix.php }}
     timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
         php: ['8.4', '8.5']
+        laravel: ['12', '13']
+        include:
+          - laravel: '12'
+            testbench: '^10.0'
+          - laravel: '13'
+            testbench: '^11.0'
     services:
       postgres:
         image: postgres:18-alpine
@@ -42,7 +48,7 @@ jobs:
       - run: composer validate --strict
       - name: Check distribution contents
         run: bash tests/check-distribution.sh
-      - run: composer install --prefer-dist --no-interaction --no-progress
+      - run: composer update --with 'orchestra/testbench:${{ matrix.testbench }}' --prefer-dist --no-interaction --no-progress
       - run: composer audit
       - run: composer lint
       - run: composer test

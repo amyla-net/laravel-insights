@@ -31,8 +31,12 @@ final class Contract
     {
         $id = config('insights.project');
 
-        return is_string($id) && strlen($id) <= 64 && preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $id)
-            ? $id : null;
+        return self::validProject($id) ? $id : null;
+    }
+
+    public static function validProject(mixed $id): bool
+    {
+        return is_string($id) && strlen($id) <= 64 && preg_match('/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/', $id) === 1;
     }
 
     public static function domain(string $host): bool
