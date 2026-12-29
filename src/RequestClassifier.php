@@ -32,7 +32,7 @@ final class RequestClassifier
             'pages' => $page,
             'referrers' => $this->referrer($request),
             'countries' => $this->country($request),
-            'devices' => $this->device($agent),
+            'devices' => Contract::version() === 3 ? $this->deviceClass($request) : $this->device($agent),
             'browsers' => $this->browser($agent),
         ];
     }
@@ -117,6 +117,12 @@ final class RequestClassifier
         }
 
         $site = $this->canonicalSite($host);
+        if (Contract::version() === 3) {
+            $exclude = config('insights.measurement.exclude_attribute');
+            if ($exclude !== null && (! is_string($exclude) || $exclude === '' || $request->attributes->get($exclude, false) !== false)) {
+                return null;
+            }
+        }
         if ($site === null
             || (app()->isProduction() && (! $request->isSecure() || ! in_array($host, [$site, 'www.'.$site], true)))
             || $request->is(...config('insights.except', []))
@@ -171,7 +177,7 @@ final class RequestClassifier
             return 'direct';
         }
 
-        if (Contract::version() === 2) {
+        if (Contract::version() >= 2) {
             return Contract::domain($host) ? $host : 'other';
         }
 
@@ -196,7 +202,7 @@ final class RequestClassifier
         $value = is_string($key) && $key !== '' ? $request->attributes->get($key) : null;
         $country = is_string($value) ? strtoupper($value) : null;
 
-        if (Contract::version() !== 2) {
+        if (Contract::version() === 1) {
             return in_array($country, Contract::countries(), true) ? $country : 'other';
         }
 
@@ -276,6 +282,71 @@ final class RequestClassifier
         return false;
     }
 
+    // Keep v3 separate from the legacy device rules. No operating system, model,
+    // language or minor version is part of the visitor estimate.
+    private function deviceClass(Request $request): string
+    {
+        $agent = strtolower((string) $request->userAgent());
+        // Only consume coarse hints already supplied by the browser.
+        if (preg_match('~mobile|tablet|edga/|edgios/|fxios/|crios/~', $agent)
+            || preg_match('~"(?:Mobile|Tablet)"~i', (string) $request->header('Sec-CH-UA-Form-Factors'))) {
+            return 'mobile';
+        }
+
+        return match ($request->header('Sec-CH-UA-Mobile')) {
+            '?1' => 'mobile',
+            '?0' => 'desktop',
+            default => $this->browser($agent) === 'other' ? 'other' : 'desktop',
+        };
+    }
+
+    /** @return array{string, ?string, string} Browser family, major version, device class. */
+    public function visitorClass(Request $request): array
+    {
+        $agent = strtolower((string) $request->userAgent());
+        $family = $this->browser($agent);
+        $token = match ($family) {
+            'edge' => 'edg(?:e|a|ios)?',
+            'firefox' => '(?:firefox|fxios)',
+            'chrome' => '(?:chrome|crios)',
+            'safari' => 'version',
+            default => null,
+        };
+        $major = $token && preg_match('~\b'.$token.'/([1-9][0-9]{0,2})(?=[.\s;)]|$)~', $agent, $match)
+            ? $match[1] : null;
+
+        return [$family, $major, $this->deviceClass($request)];
+    }
+
+    /** Only Laravel's resolved address is eligible. Reject ambiguous proxy metadata. */
+    public function clientAddress(Request $request): ?string
+    {
+        $peer = $request->server->get('REMOTE_ADDR');
+        if (! is_string($peer) || ! filter_var($peer, FILTER_VALIDATE_IP)
+            || $request->headers->has('Forwarded')) {
+            return null;
+        }
+        $forwarded = $request->headers->all('X-Forwarded-For');
+        $trusted = $request->isFromTrustedProxy();
+        if ($trusted !== (count($forwarded) === 1) || count($forwarded) > 1) {
+            return null;
+        }
+        $address = $request->ip();
+        if (! filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)
+            || $address !== ($trusted ? trim($forwarded[0]) : $peer)
+            || ($trusted && $address === $peer)) {
+            return null;
+        }
+        foreach (['CF-Connecting-IP', 'True-Client-IP', 'X-Real-IP'] as $header) {
+            if ($request->headers->has($header)
+                && (! $trusted || $request->headers->all($header) !== [$address])) {
+                return null;
+            }
+        }
+
+        return inet_pton($address);
+    }
+
     private function device(string $agent): string
     {
         return match (true) {
@@ -289,6 +360,10 @@ final class RequestClassifier
 
     private function browser(string $agent): string
     {
+        if (Contract::version() === 3 && preg_match('~\b(?:opr|opera|samsungbrowser|vivaldi|yabrowser|ucbrowser|duckduckgo|brave)/~', $agent)) {
+            return 'other';
+        }
+
         return match (true) {
             (bool) preg_match('~edg(e|a|ios)?/~', $agent) => 'edge',
             (bool) preg_match('~firefox/|fxios/~', $agent) => 'firefox',

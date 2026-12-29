@@ -5,8 +5,11 @@ declare(strict_types=1);
 namespace Amyla\Insights\Console;
 
 use Amyla\Insights\Contract;
+use Amyla\Insights\DailyReports;
 use Amyla\Insights\Delivery;
+use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Insights;
+use Amyla\Insights\Measurement;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Schema;
@@ -49,6 +52,16 @@ final class Doctor extends Command
                 'environment', 'project', 'site', 'day', 'totals', 'revision', 'acknowledged',
                 'available_at', 'lease', 'failures', 'blocked',
             ]);
+            if ($ready && Contract::version() === 3 && ! Measurement::ready()) {
+                $this->error('Check the measurement migration, APP_KEY and insights.measurement configuration.');
+
+                return self::FAILURE;
+            }
+            if ($ready && app(DailyReports::class)->hasSchemaConflict()) {
+                $this->error('Today already contains a different schema. Restore the original version until midnight UTC.');
+
+                return self::FAILURE;
+            }
         } catch (Throwable) {
             $this->error('Check the default database connection.');
 
@@ -68,7 +81,8 @@ final class Doctor extends Command
         $this->line('Managed schedule: '.match (true) {
             config('insights.schedule') !== true => 'off',
             ! app()->isProduction() => 'production only',
-            ! Insights::enabled() || config('insights.send_enabled') !== true => 'daily cleanup only',
+            ! Insights::enabled() || config('insights.send_enabled') !== true => DeliverySchedule::frequentCleanup()
+                ? 'measurement cleanup every 15 minutes' : 'daily cleanup only',
             default => 'every 15 minutes',
         });
         $this->line('Check php artisan schedule:list and verify TrackPageview on public routes.');
@@ -87,7 +101,7 @@ final class Doctor extends Command
 
             return self::SUCCESS;
         }
-        if (Contract::version() !== 2) {
+        if (Contract::version() < 2) {
             $this->error('The connection test requires a v2 receiver.');
 
             return self::FAILURE;

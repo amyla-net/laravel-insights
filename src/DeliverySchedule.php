@@ -19,6 +19,12 @@ final class DeliverySchedule
         return array_chunk($sites, 16);
     }
 
+    public static function frequentCleanup(): bool
+    {
+        // A rollback can leave private state outstanding. Avoid a database query during application boot.
+        return Contract::version() === 3 || (bool) glob(database_path('migrations/*_create_amyla_insights_measurement_tables.php'));
+    }
+
     public static function register(Schedule $schedule): void
     {
         if (config('insights.schedule') !== true || ! app()->isProduction() || ! Insights::storageAllowed()) {
@@ -27,8 +33,13 @@ final class DeliverySchedule
 
         $groups = self::groups();
         if (! Insights::enabled() || config('insights.send_enabled') !== true || $groups === []) {
-            $schedule->command('insights:prune')->dailyAt('02:15')->timezone('UTC')
-                ->onOneServer()->withoutOverlapping(10);
+            $cleanup = $schedule->command('insights:prune')->timezone('UTC')->onOneServer()->withoutOverlapping(10);
+            if (self::frequentCleanup()) {
+                // Expire private visitor state even when there is no traffic or no credential.
+                $cleanup->everyFifteenMinutes();
+            } else {
+                $cleanup->dailyAt('02:15');
+            }
 
             return;
         }

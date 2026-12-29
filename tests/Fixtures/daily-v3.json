@@ -1,0 +1,25 @@
+{
+    "schema_version": 3,
+    "revision": 2,
+    "date": "2026-12-27",
+    "site": "amyla.net",
+    "views": 30,
+    "pages": {"/": 20, "contact /contact": 10},
+    "referrers": {"direct": 30},
+    "countries": {"other": 30},
+    "devices": {"mobile": 10, "desktop": 20},
+    "browsers": {"chrome": 20, "safari": 10},
+    "events": {"contact.submitted": 7},
+    "measurement": {
+        "state": "complete",
+        "visitors": 10,
+        "tracked_views": 24,
+        "pageviews": 21,
+        "sessions": 15,
+        "bounces": 9,
+        "duration_seconds": 634,
+        "browser_versions": {"chrome.142": 10},
+        "conversions": {"contact.submitted": 5},
+        "funnel": {"name": "contact.v1", "steps": [10, 5, 5]}
+    }
+}

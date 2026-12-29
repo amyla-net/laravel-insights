@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Amyla\Insights\Console;
 
+use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
@@ -24,6 +25,10 @@ final class ReportStatus extends Command
         $this->line('Delivery configured: '.($transport->ready() ? 'yes' : 'no'));
         if (! Insights::storageAllowed()) {
             return self::SUCCESS;
+        }
+        $this->line('Capture schema: v'.Contract::version());
+        if ($reports->hasSchemaConflict()) {
+            $this->warn('Today already contains a different schema. Restore the original version until midnight UTC.');
         }
         $pending = $reports->pending();
         if ($pending === []) {

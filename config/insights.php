@@ -19,6 +19,14 @@ return [
     'live_origin' => 'https://insights.amyla.net',
     'project' => env('AMYLA_INSIGHTS_PROJECT'),
 
+    // Opt into v3 only at a UTC day boundary after installing its migration. See docs/operations.md.
+    // 'schema_version' => 3,
+    'measurement' => [
+        'goals' => ['contact.submitted'],
+        'funnel' => null,
+        'exclude_attribute' => null,
+    ],
+
     // Canonical domains also accept www. By default use the host from APP_URL.
     'sites' => null,
     'except' => [

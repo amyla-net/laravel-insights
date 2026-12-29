@@ -11,7 +11,7 @@ final class Insights
     /** Count a confirmed action once per name on this HTTP request. */
     public static function event(string $name): void
     {
-        if (! self::enabled() || Contract::version() !== 2 || ! Contract::event($name)) {
+        if (! self::enabled() || Contract::version() < 2 || ! Contract::event($name)) {
             return;
         }
 
@@ -24,7 +24,7 @@ final class Insights
     /** For a worker processing a confirmed business action, inside its idempotent transaction. */
     public static function recordEvent(string $name, string $site): void
     {
-        if (! self::enabled() || Contract::version() !== 2 || ! Contract::event($name)
+        if (! self::enabled() || Contract::version() < 2 || ! Contract::event($name)
             || ! app()->runningInConsole() || request()->route() !== null
             || ! in_array($site, Contract::sites(), true)) {
             return;
@@ -41,7 +41,7 @@ final class Insights
         if (! self::enabled()) {
             return;
         }
-        if (Contract::version() === 2) {
+        if (Contract::version() >= 2) {
             self::event('contact.submitted');
 
             return;

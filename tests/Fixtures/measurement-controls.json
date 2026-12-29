@@ -1,0 +1,94 @@
+{
+  "purpose": "Synthetic counting examples before disclosure controls. Never a transport payload.",
+  "timezone": "UTC",
+  "site": "shop.example",
+  "goal": "contact.submitted",
+  "funnel": ["landing", "contact", "contact.submitted"],
+  "cases": [
+    {
+      "name": "return-and-repeat-success",
+      "date": "2026-12-01",
+      "steps": [
+        ["09:00:00", "A", "page", "landing", "google"],
+        ["09:02:00", "A", "page", "contact", "internal"],
+        ["09:03:00", "A", "event", "contact.submitted"],
+        ["09:04:00", "A", "event", "contact.submitted"],
+        ["10:00:00", "A", "page", "landing", "direct"]
+      ],
+      "after_close": {
+        "visitors": 1, "requests": 3, "pageviews": 3, "sessions": 2, "bounces": 1,
+        "duration_seconds_sum": 120, "events": 2, "converted_visitors": 1,
+        "funnel_sessions": [2, 1, 1]
+      }
+    },
+    {
+      "name": "timeout-boundary",
+      "date": "2026-12-01",
+      "steps": [
+        ["09:00:00", "A", "page", "landing", "google"],
+        ["09:29:59", "A", "page", "contact", "internal"],
+        ["09:59:59", "A", "page", "landing", "direct"]
+      ],
+      "after_close": {
+        "visitors": 1, "requests": 3, "pageviews": 3, "sessions": 2, "bounces": 1,
+        "duration_seconds_sum": 1799, "events": 0, "converted_visitors": 0,
+        "funnel_sessions": [2, 1, 0]
+      }
+    },
+    {
+      "name": "google-success-and-abandonment",
+      "date": "2026-12-01",
+      "steps": [
+        ["09:00:00", "A", "page", "landing", "google"],
+        ["09:01:00", "B", "page", "landing", "google"],
+        ["09:02:00", "A", "page", "contact", "internal"],
+        ["09:03:00", "A", "event", "contact.submitted"],
+        ["09:04:00", "A", "event", "contact.submitted"],
+        ["09:05:00", "B", "page", "contact", "internal"]
+      ],
+      "after_close": {
+        "visitors": 2, "requests": 4, "pageviews": 4, "sessions": 2, "bounces": 0,
+        "duration_seconds_sum": 360, "events": 2, "converted_visitors": 1,
+        "funnel_sessions": [2, 2, 1]
+      }
+    },
+    {
+      "name": "reload-and-convert",
+      "date": "2026-12-01",
+      "steps": [
+        ["09:00:00", "A", "page", "contact", "google"],
+        ["09:01:00", "A", "page", "contact", "internal"],
+        ["09:02:00", "A", "page", "contact", "internal"],
+        ["09:03:00", "A", "event", "contact.submitted"]
+      ],
+      "after_close": {
+        "visitors": 1, "requests": 3, "pageviews": 1, "sessions": 1, "bounces": 1,
+        "duration_seconds_sum": 0, "events": 1, "converted_visitors": 1,
+        "funnel_sessions": [0, 0, 0]
+      }
+    },
+    {
+      "name": "event-without-visit",
+      "date": "2026-12-01",
+      "steps": [
+        ["09:03:00", null, "event", "contact.submitted"]
+      ],
+      "after_close": {
+        "visitors": 0, "requests": 0, "pageviews": 0, "sessions": 0, "bounces": 0,
+        "duration_seconds_sum": 0, "events": 1, "converted_visitors": 0,
+        "funnel_sessions": [0, 0, 0]
+      }
+    }
+  ],
+  "period": {
+    "source": "google",
+    "days": [
+      {"date": "2026-12-01", "visitors": 2, "converted_visitors": 1, "events": 2, "funnel_sessions": [2, 2, 1]},
+      {"date": "2026-12-02", "visitors": 8, "converted_visitors": 1, "events": 1, "funnel_sessions": [8, 4, 1]}
+    ],
+    "expected": {
+      "visitor_days": 10, "converted_visitor_days": 2, "events": 3, "conversion_percent": 20,
+      "funnel_sessions": [10, 6, 2], "dropoffs": [4, 4]
+    }
+  }
+}

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Insights;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -88,6 +89,34 @@ final class InstallationTest extends TestCase
         $this->assertEquals($before, DB::table('amyla_insights_days')->sole());
         $this->assertCount(1, $reports->pending());
         Http::assertNothingSent();
+    }
+
+    public function test_optional_measurement_migration_publishes_once_without_changing_the_capture_schema(): void
+    {
+        config(['insights.project' => 'example-shop', 'app.url' => 'https://shop.example.org']);
+        $this->artisan('insights:install')->assertSuccessful();
+        $files = glob($this->directory.'/migrations/*.php');
+        foreach ($files as $file) {
+            (require $file)->up();
+        }
+        $this->travel(1)->minute();
+        $this->artisan('insights:install --measurement')->assertSuccessful();
+        $published = glob($this->directory.'/migrations/*.php');
+        $this->assertCount(3, $published);
+        $this->assertSame($files, array_slice($published, 0, 2));
+        $this->assertStringEndsWith('_create_amyla_insights_measurement_tables.php', $published[2]);
+        $this->assertFalse(Schema::hasTable('amyla_insights_visitors'));
+        $this->assertTrue(DeliverySchedule::frequentCleanup());
+        $this->artisan('insights:doctor')->expectsOutputToContain('(v2)')->assertSuccessful();
+        config(['insights.schema_version' => 3, 'app.key' => 'base64:'.base64_encode(random_bytes(32))]);
+        $this->artisan('insights:doctor')->expectsOutputToContain('measurement migration')->assertFailed();
+        (require $published[2])->up();
+        $this->artisan('insights:install')->assertSuccessful();
+        $this->assertSame($published, glob($this->directory.'/migrations/*.php'));
+        $this->artisan('insights:doctor')->expectsOutputToContain('(v3)')->assertSuccessful();
+        $this->assertFalse(Insights::enabled());
+        $this->assertDatabaseEmpty('amyla_insights_measurement');
+        $this->assertDatabaseEmpty('amyla_insights_visitors');
     }
 
     public function test_existing_table_or_partial_publish_blocks_duplicate_migrations(): void

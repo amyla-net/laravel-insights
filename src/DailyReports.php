@@ -16,6 +16,14 @@ interface DailyReports
     /** @param  list<string>  $events  Confirmed names, independent of the optional page view. */
     public function record(string $site, string $day, ?array $dimensions = null, array $events = []): void;
 
+    /** @param  callable(array):array  $update  Atomically update v3 counters and temporary measurement state. */
+    public function measure(string $site, string $day, callable $update): void;
+
+    /** @param  callable(array):array  $update  Close a pending v3 day once, even while delivery is paused. */
+    public function finalize(string $site, string $day, callable $update): bool;
+
+    public function hasSchemaConflict(): bool;
+
     public function markZero(string $site, string $day): bool;
 
     /**

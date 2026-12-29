@@ -13,7 +13,8 @@ final class InstallInsights extends Command
 {
     protected $signature = 'insights:install
                             {--project= : Project slug from the dashboard}
-                            {--config : Publish the optional configuration file}';
+                            {--config : Publish the optional configuration file}
+                            {--measurement : Also publish the optional v3 measurement migration}';
 
     protected $description = 'Prepare the Insights migrations and show setup steps without enabling tracking';
 
@@ -33,13 +34,16 @@ final class InstallInsights extends Command
 
             return self::FAILURE;
         }
-        if (Contract::version() !== 2 || config()->has('insights.live_enabled')) {
+        if (Contract::version() < 2 || config()->has('insights.live_enabled')) {
             $this->error('Review the upgrade steps in docs/operations.md before installing over a legacy configuration.');
 
             return self::FAILURE;
         }
 
         if (! $this->prepareMigrations()) {
+            return self::FAILURE;
+        }
+        if (($this->option('measurement') || Contract::version() === 3) && ! $this->prepareMeasurement()) {
             return self::FAILURE;
         }
         if ($this->option('config') && $this->call('vendor:publish', ['--tag' => ['amyla-insights-config']]) !== self::SUCCESS) {
@@ -56,6 +60,27 @@ final class InstallInsights extends Command
         $this->comment('No environment settings changed. No reports sent.');
 
         return self::SUCCESS;
+    }
+
+    private function prepareMeasurement(): bool
+    {
+        $files = glob(database_path('migrations/*_create_amyla_insights_measurement_tables.php'));
+        if ($files && count($files) === 1) {
+            return true;
+        }
+
+        try {
+            if ($files === [] && ! Schema::hasTable('amyla_insights_measurement') && ! Schema::hasTable('amyla_insights_visitors')) {
+                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-measurement']]) === self::SUCCESS;
+            }
+        } catch (Throwable) {
+            $this->error('Check the database connection before publishing migrations.');
+
+            return false;
+        }
+        $this->error('Review existing measurement tables and migrations before enabling v3.');
+
+        return false;
     }
 
     private function prepareMigrations(): bool

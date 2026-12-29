@@ -21,27 +21,33 @@ final class Transport
     }
 
     /** @param  array<string, mixed>  $payload */
-    public function send(array $payload): Delivery
+    public function send(array $payload, bool $archived = false): Delivery
     {
-        $destination = $this->destination();
+        $destination = $this->destination(version: in_array($payload['schema_version'] ?? null, [1, 2, 3], true)
+            ? $payload['schema_version'] : null);
         if ($destination === null) {
             return Delivery::Unavailable;
         }
 
         try {
-            if (! Contract::valid($payload)) {
+            if (! Contract::valid($payload, $archived)) {
                 return Delivery::Rejected;
             }
 
             // Empty dimensions and events must also be JSON objects.
-            if ($payload['schema_version'] === 2) {
+            if ($payload['schema_version'] >= 2) {
                 $payload['events'] = (object) $payload['events'];
+            }
+            if (($payload['measurement']['state'] ?? null) === 'complete') {
+                foreach (['browser_versions', 'conversions'] as $key) {
+                    $payload['measurement'][$key] = (object) $payload['measurement'][$key];
+                }
             }
             foreach (Contract::DIMENSIONS as $dimension) {
                 $payload[$dimension] = (object) $payload[$dimension];
             }
             $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-            if (strlen($body) > ($payload['schema_version'] === 2 ? 2_097_152 : 16_384)) {
+            if (strlen($body) > ($payload['schema_version'] >= 2 ? 2_097_152 : 16_384)) {
                 return Delivery::Rejected;
             }
         } catch (Throwable) {
@@ -60,7 +66,7 @@ final class Transport
     public function check(string $site): Delivery
     {
         if (PHP_SAPI !== 'cli' || ! app()->runningInConsole() || request()->route() !== null
-            || Contract::version() !== 2 || ! in_array($site, Contract::sites(), true)) {
+            || Contract::version() < 2 || ! in_array($site, Contract::sites(), true)) {
             return Delivery::Unavailable;
         }
 
@@ -106,7 +112,7 @@ final class Transport
     }
 
     /** @return array{url: string, token: string, live: bool}|null */
-    private function destination(bool $check = false): ?array
+    private function destination(bool $check = false, ?int $version = null): ?array
     {
         if (! Insights::storageAllowed() || Insights::hasObsoleteLiveSwitch()) {
             return null;
@@ -115,7 +121,7 @@ final class Transport
             return null;
         }
 
-        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : 'daily');
+        $path = '/api/v'.($check ? 2 : ($version ?? Contract::version())).'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : 'daily');
         $origin = config('insights.origin');
         if (app()->isProduction()) {
             if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()

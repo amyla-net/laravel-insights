@@ -8,9 +8,9 @@ The outbox stores independent revisions by environment, project, site and UTC da
 
 ## Country source
 
-The `country_provider` setting uses `AMYLA_INSIGHTS_COUNTRY_PROVIDER` by default. Review the setting before enabling capture or switching to v2.
+The `country_provider` setting uses `AMYLA_INSIGHTS_COUNTRY_PROVIDER` by default. Review the setting before enabling capture or switching to v2 or v3.
 
-| Value | v2 behaviour |
+| Value | v2 and v3 behaviour |
 | --- | --- |
 | `auto` (default) | Try the server attribute, explicitly trusted headers and a local database in order. Count unresolved views as `other`. |
 | `attribute` | Read only the configured request attribute. Missing or invalid values become `other`. |
@@ -18,7 +18,7 @@ The `country_provider` setting uses `AMYLA_INSIGHTS_COUNTRY_PROVIDER` by default
 
 A trusted attribute can supply a two-letter code such as `es`, which becomes `ES`. Placeholder codes `XX` and `ZZ` are treated as missing. Legacy v1 never uses an IP lookup and keeps its country vocabulary.
 
-Only eligible HTML page views reach country resolution. Opt-outs and event-only actions skip it. The middleware requests Laravel's client IP only when the earlier sources have no usable code and a readable database exists. It uses the address in memory on the application server. No location service is called. Configure Laravel's trusted proxies carefully so the resolved address belongs to the intended client. VPNs and proxies can affect the estimate. Review application, proxy and error-reporting logs separately.
+Only eligible HTML page views reach country resolution. Opt-outs and event-only actions skip it. Country lookup requests Laravel's client IP only when the earlier sources have no usable code and a readable database exists. The optional v3 visitor estimate uses the client address independently, even when country lookup is off. It uses the address in memory on the application server. No location service is called. Configure Laravel's trusted proxies carefully so the resolved address belongs to the intended client. VPNs and proxies can affect the estimate. Review application, proxy and error-reporting logs separately.
 
 ### Optional proxy headers
 
@@ -57,11 +57,11 @@ The installer reuses identical data. For scheduled refreshes of an existing inst
 
 Middleware and Artisan commands resolve the same `DailyReports` interface through Laravel's container. The `database` driver stores counts, revisions, leases and acknowledgements together. An unsupported `AMYLA_INSIGHTS_DRIVER` value disables collection and scheduling through the package guards. Resolving the store from a command reports a configuration error. Restore `database`, refresh cached configuration and verify `insights:status` before resuming.
 
-On PostgreSQL a repeat visit reads only the totals and revision under a row lock, then updates both. If two writers find no row, the unique key permits one insert. The other writer locks the resulting row and applies its own increment. SQLite ignores row locks, so the first operation remains an insert attempt to acquire a write lock before reading. All five breakdowns and the total change in one transaction. Concurrent requests for the same day still share a row. Monitor transaction time and lock waits under load.
+With v1 and v2 on PostgreSQL a repeat visit reads only the totals and revision under a row lock, then updates both. If two writers find no row, the unique key permits one insert. The other writer locks the resulting row and applies its own increment. SQLite ignores row locks, so the first operation remains an insert attempt to acquire a write lock before reading. All five breakdowns and the total change in one transaction. Concurrent requests for the same day still share a row. Monitor transaction time and lock waits under load.
 
 ## Upgrading from 0.3
 
-Keep the existing project, sites and outbox. This version adds no database migration. Check pending revisions with `php artisan insights:status` before and after the upgrade. The installer recognises already published migrations even when Laravel changed their timestamps. If the migration set is partial, or the database contains an outbox with no corresponding files, it stops for manual review. Keep any application-specific middleware and exclusions.
+Keep the existing project, sites and outbox. V1 and v2 need no further migration. Only the optional [v3 setup](#opting-into-v3) adds tables. Check pending revisions with `php artisan insights:status` before and after the upgrade. The installer recognises already published migrations even when Laravel changed their timestamps. If the migration set is partial, or the database contains an outbox with no corresponding files, it stops for manual review. Keep any application-specific middleware and exclusions.
 
 Laravel 12.66+ and Laravel 13.25+ within their respective major versions supply the HTTP client isolation used by this package. Test the upgrade on a copy of the application first. Refresh cached configuration and restart workers. Existing manual schedules continue unchanged. When moving to [managed scheduling](#scheduling-and-hibernation), remove the manual tasks before enabling the new setting. Confirm that the receiver can display today's provisional totals first.
 
@@ -76,10 +76,10 @@ Laravel 12.66+ and Laravel 13.25+ within their respective major versions supply 
 
 ## Upgrading from 0.1
 
-The same project-scoped database migrations work for both protocols. Follow the [0.3 switch migration](#upgrading-to-03) even when retaining v1. The presence of any legacy key (`hosts`, `routes`, `pages`, `contact_routes`, `referrers` or `countries`) keeps v1 behaviour, including the category restrictions and the POST route check. An explicit integer `schema_version` of 1 or 2 overrides detection.
+The same project-scoped outbox migrations work for v1 and v2. Follow the [0.3 switch migration](#upgrading-to-03) even when retaining v1. The presence of any legacy key (`hosts`, `routes`, `pages`, `contact_routes`, `referrers` or `countries`) keeps v1 behaviour, including the category restrictions and the POST route check. An explicit integer `schema_version` of 1, 2 or 3 overrides detection.
 
 1. Confirm that the receiver supports v2. Review public route metadata and exclusions, referring subdomains, country source and the application's event calls.
-2. Finish the last v1 UTC day. Pause inbound traffic or workers at the day boundary, drain pending revisions with the v1 configuration and check `insights:status`. Do not mix formats in a site-day. The client refuses to reinterpret old counters under a different schema. Restore the old config to process an outstanding v1 report.
+2. Finish the last v1 UTC day. Pause inbound traffic or workers at the day boundary, drain pending revisions with the v1 configuration and check `insights:status`. Do not mix formats in a site-day. If a v1 revision remains pending, retain its explicit site and category lists until the sender has acknowledged it. A changed vocabulary can cause local rejection. Restore the original lists and review the blocked day before retrying it.
 3. Remove the six legacy keys, set canonical `sites` or use the `APP_URL` fallback, and check the receiver pin. Refresh cached configuration and restart workers. Start v2 counting on a fresh UTC day. Review delivery separately. The same day-boundary rule applies to rollback.
 
 ## Upgrading an unscoped outbox
@@ -87,6 +87,48 @@ The same project-scoped database migrations work for both protocols. Follow the 
 New installations run both migrations in order. An installation with an existing `amyla_insights_days` table and no `project` column needs only the new `scope_amyla_insights_days_by_project` migration. Stop writes and delivery, back up the database, and copy only that migration to the application's migrations directory with a later timestamp. Leave the original create migration in place. If Laravel rewrote its timestamp, publishing the whole directory again can duplicate it.
 
 For a nonempty outbox, verify that every environment and site belongs to the same original project. Configure its site list and set `legacy_project` in the application configuration to the verified `project` slug for this migration. Refresh cached configuration and migrate. Missing confirmation, a different project or an unlisted site stops the migration before changing the table. Check revisions, acknowledgements and retry state, remove the temporary confirmation and refresh configuration before resuming. A rollback with multiple projects is blocked to protect ownership.
+
+## Opting into v3
+
+The application can estimate daily visitors and sessions without changing the existing daily outbox. Check data handling, infrastructure and receiver compatibility first. The ordinary connection probe checks access only. Confirm v3 support separately on an isolated receiver.
+
+1. Keep the existing project, site list, switches and schema while preparing the upgrade. In an application with a configured slug, run the following commands. Inspect the migration before applying it.
+
+   ```sh
+   php artisan insights:install --config --measurement
+   php artisan migrate
+   ```
+
+   On a new application add `--project=example-shop`. The installer retains existing configuration and migration files. The extra migration creates `amyla_insights_measurement` and `amyla_insights_visitors`. Provision a valid Laravel `APP_KEY` and keep it consistent across application instances.
+
+2. Exclude both temporary tables from backups, replication exports, debugging tools and SQL logging. Treat their contents as sensitive. Review the [measurement lifecycle](#measurement-lifecycle) and test regular cleanup before introducing traffic. Check that the application controls proxy headers and enforces consent and exclusions.
+3. At a UTC day boundary pause capture and delivery, finish pending HTTP requests and workers, and run `php artisan insights:prune`. Change `config/insights.php` on all instances before the new day receives traffic. Set the integer `'schema_version' => 3` explicitly. The optional settings below show how to count one goal and a funnel.
+
+   ```php
+   'schema_version' => 3,
+   'measurement' => [
+       'goals' => ['contact.submitted'],
+       'funnel' => [
+           'name' => 'contact.v1',
+           'pages' => ['/', 'contact /contact'],
+           'goal' => 'contact.submitted',
+       ],
+       'exclude_attribute' => 'exclude_from_insights',
+   ],
+   ```
+
+   Use up to 64 fixed event names. The default goal is `contact.submitted`. Set `goals` to an empty list to disable conversions. The default `funnel` is null. A funnel takes one to seven exact page keys in order and ends in a configured goal. Change its name when changing the definition. The first page request freezes these rules for the site and day. With `exclude_attribute` set, mark excluded requests in trusted application code by setting that attribute to true. This excludes their views and HTTP events. Handle worker events separately.
+4. Refresh cached configuration and restart long-lived processes. Run `php artisan insights:doctor`, check `php artisan schedule:list` and follow [production activation](#production-activation). A different schema on today's row blocks further writes for that site-day. Restore the original schema until the next midnight UTC. Check other instances for an old configuration cache.
+5. For rollback, repeat the boundary procedure and choose the previous integer schema. Keep this package version, both temporary tables and all configured sites until finalization and outstanding retries have finished. Run `insights:prune` immediately after midnight, even with both switches off. Inspect `insights:status`. Prior days retain their original format and endpoint, determined by the stored counter keys. Keep the original v1 vocabulary while v1 retries remain. Reports already accepted as complete or suppressed are closed.
+
+## Measurement lifecycle
+
+- V3 uses a fresh random secret for each environment, project, site and UTC day. Laravel encrypts it with the application's key. The server combines the resolved client address, browser family, major version when available and device class into a keyed daily marker. An independent marker represents the last path for reload detection. Neither marker, the secret, individual times nor a sequence of pages enters a report. Route templates and fixed event names still appear in the ordinary aggregate totals.
+- An eligible address must be globally routable. A trusted direct proxy must pass a single unambiguous `X-Forwarded-For` address matching Laravel's resolution. Ambiguous chains and conflicting address headers leave requests unassigned. Direct loopback requests can verify page totals but produce no assigned visitor. Shared addresses can combine visitors, and address or browser changes can split a visitor. Daily estimates cannot identify unique people across days or domains.
+- Every eligible HTML request increments `views`. Assigned requests also increment `tracked_views`. Consecutive requests for the same path count once in `pageviews` and leave the session clock and funnel unchanged. Different paths can share a route template. Sessions close after 30 minutes without a new page or at the end of the UTC day. One page is a bounce. Duration is the time between the first and last counted page in seconds. A single page contributes zero seconds.
+- A confirmed goal in an active session counts once per visitor per day for conversions. Funnel counts are sessions reaching each step in order. Other page visits may intervene. Events alone never open or extend a session. Worker events remain aggregate counts, without visitor attribution.
+- Run the scheduler every minute and verify finalization at least every 15 minutes. On the first run after midnight, the sender or `insights:prune` saves the final aggregate and deletes the private rows. The outbox lock serializes updates with visitor state. A late acknowledgement can cover only its claimed revision. Measurement does not depend on a successful delivery.
+- A stopped scheduler or database outage can delay erasure. Check for overdue measurement warnings and run `php artisan insights:prune` on recovery. Review retention independently in logs and backups. Never restore temporary tables alongside an older outbox. If the private state is lost, finalization reports unavailable coverage.
 
 ## Production activation
 
@@ -111,15 +153,45 @@ In local and testing environments, the sender accepts only HTTP or HTTPS on `127
 
 Choose a single schedule per sender database. A working Laravel scheduler must run every minute. Use a shared lock-capable cache across instances. On [Laravel Cloud](https://laravel.com/cloud/docs/scheduled-tasks), redeploy after schedule changes and verify `php artisan schedule:list`.
 
-**Managed scheduling** · Set `AMYLA_INSIGHTS_SCHEDULE=true` to opt in. Production requires a valid project, driver and database schema. With capture and delivery enabled, the package schedules changed snapshots for each site every 15 minutes in UTC. With either switch off it instead schedules `insights:prune` at 02:15 UTC. Rebuild cached configuration and confirm the registered tasks. Set the schedule option back to false to remove these tasks. Maintain daily cleanup while the database contains retained reports.
+**Managed scheduling** · Set `AMYLA_INSIGHTS_SCHEDULE=true` to opt in. Production requires a valid project, driver and database schema. With capture and delivery enabled, the package schedules changed snapshots for each site every 15 minutes in UTC. With either switch off it schedules `insights:prune` every 15 minutes for v3 and at 02:15 UTC for legacy installations. Keeping the published measurement migration file retains the 15-minute cleanup cadence after switching back to a legacy schema. Rebuild cached configuration and confirm the registered tasks. Set the schedule option back to false to remove these tasks. Maintain daily cleanup while the database contains retained reports.
 
 - A project-specific offset spreads requests across the hour. The package sorts the configured sites and assigns groups of up to 16. Each group runs 96 times per day, with separate start times for different groups. A run can deliver up to 20 snapshots, leaving at least four places for overdue days when today's sites are all active.
 - Today's counts are provisional. A later revision replaces an earlier total, even across a UTC day boundary. A quiet site with no pending revision sends nothing. A missing day is different from a verified zero.
 - Test cold starts, lock contention and timeouts. More frequent runs can prevent hibernation. Allow up to 30 seconds for each production HTTP request, including a five-second connect timeout. The sender verifies TLS and refuses redirects. The schedule is a target cadence. A sleeping receiver, backoff or a missed job can delay updates.
 
-**Manual scheduling** · Leave `AMYLA_INSIGHTS_SCHEDULE=false` to manage tasks in your application. `insights:send --limit=10` accepts 1 to 20 reports per invocation. Add `--completed` to skip today. Allow room for all domains and delayed days. Each enabled production send also prunes expired rows. Schedule `insights:prune` daily when sending is paused.
+**Manual scheduling** · Leave `AMYLA_INSIGHTS_SCHEDULE=false` to manage tasks in your application. `insights:send --limit=10` accepts 1 to 20 reports per invocation. Add `--completed` to skip today. Allow room for all domains and delayed days. Each enabled production send also prunes expired rows. When sending is paused, schedule `insights:prune` every 15 minutes for v3 and daily for v1 or v2. Keep the more frequent cadence through the first cleanup after leaving v3.
 
 Each report receives a two-minute lease and a consistent snapshot in a short database transaction. Delivery runs after commit. The command settles each result before claiming another report. Timeouts, unusable acknowledgements, 408, 429 and server errors defer another attempt for one minute, doubling up to an hour. The next actual run handles due revisions. Monitor missed schedules, failed runs, pending revisions and counter warnings. A database outage can lose counts. The site response remains independent of delivery.
+
+## Wire contract v3
+
+POST the same daily envelope as v2 to `/api/v3/apps/{project}/analytics/daily` with integer `schema_version` set to 3, the same Bearer credential and the same 2 MiB limit. Devices are `desktop`, `mobile` or `other`. Tablet signals count under mobile. The mandatory `measurement` object accepts the following states.
+
+| State | Meaning |
+| --- | --- |
+| `pending` | The day is still being measured. No additional keys. |
+| `unavailable` | No reliable assignment or the private state was lost. No additional keys. |
+| `suppressed` | The completed day had fewer than five estimated visitors. No additional keys. |
+| `complete` | A closed UTC day with at least five estimated visitors. |
+
+For a complete day, a valid measurement object can look like this.
+
+```json
+{
+    "state": "complete",
+    "visitors": 10,
+    "tracked_views": 24,
+    "pageviews": 21,
+    "sessions": 15,
+    "bounces": 9,
+    "duration_seconds": 634,
+    "browser_versions": {"chrome.142": 10},
+    "conversions": {"contact.submitted": 5},
+    "funnel": {"name": "contact.v1", "steps": [10, 5, 5]}
+}
+```
+
+The example requires at least 24 total views, compatible browser totals and at least five `contact.submitted` events. Browser versions count assigned requests, conversions count distinct converted visitors, and funnel steps count sessions. Version and conversion maps are always objects, including `{}` when withheld. Each has at most 64 entries. The optional funnel contains two to eight nonincreasing counts. A disclosed group needs at least five visitors. Details are withheld when a subtraction would reveal a positive remainder below five. These safeguards apply to the additional measurement object. They do not suppress the ordinary v2 categories.
 
 ## Wire contract v2
 
@@ -182,5 +254,5 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 ## Integration tests
 
 - For `composer test:postgres`, use a disposable PostgreSQL database named `amyla_insights_ci` on loopback with user `postgres`, `AMYLA_TEST_PG_PASSWORD`, optional `AMYLA_TEST_PG_PORT`, PDO PostgreSQL and PCNTL. The test uses an isolated table prefix.
-- For `composer test:lab`, run an empty compatible v1 and v2 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
+- For `composer test:lab`, run an empty compatible v1, v2 and v3 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
 - The production client is isolated from global HTTP middleware and events. In tests call `Http::preventStrayRequests()` before resolving the client and fake the bound `LiveHttp` instance separately.
