@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Dotenv\Dotenv;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
@@ -23,15 +26,25 @@ final class Transport
     /** @param  array<string, mixed>  $payload */
     public function send(array $payload, bool $archived = false): Delivery
     {
+        return $this->attempt($payload, $archived)->result;
+    }
+
+    /**
+     * @internal
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    public function attempt(array $payload, bool $archived = false): DeliveryAttempt
+    {
         $destination = $this->destination(version: in_array($payload['schema_version'] ?? null, [1, 2, 3], true)
             ? $payload['schema_version'] : null);
         if ($destination === null) {
-            return Delivery::Unavailable;
+            return new DeliveryAttempt(Delivery::Unavailable);
         }
 
         try {
             if (! Contract::valid($payload, $archived)) {
-                return Delivery::Rejected;
+                return new DeliveryAttempt(Delivery::Rejected);
             }
 
             // Empty dimensions and events must also be JSON objects.
@@ -57,18 +70,39 @@ final class Transport
             }
             $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             if (strlen($body) > ($payload['schema_version'] >= 2 ? 2_097_152 : 16_384)) {
-                return Delivery::Rejected;
+                return new DeliveryAttempt(Delivery::Rejected);
             }
         } catch (Throwable) {
-            return Delivery::Rejected;
+            return new DeliveryAttempt(Delivery::Rejected);
         }
 
         try {
-            return $this->outcome($this->post($destination, $body));
+            $response = $this->post($destination, $body);
+            $result = $this->outcome($response);
+
+            return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null);
         } catch (Throwable) {
             // The receiver may have committed. Keep exception text and credentials out of the outbox.
-            return Delivery::Retry;
+            return new DeliveryAttempt(Delivery::Retry);
         }
+    }
+
+    private function retryAfter(Response $response): ?int
+    {
+        $header = trim($response->header('Retry-After'));
+        if (preg_match('/\A[0-9]+\z/', $header)) {
+            return (int) $header;
+        }
+
+        // A strict IMF-fixdate round trip rejects relative dates, rollovers and duplicate headers.
+        if (strlen($header) !== 29) {
+            return null;
+        }
+        $date = DateTimeImmutable::createFromFormat(DATE_RFC7231, $header, new DateTimeZone('UTC'));
+
+        return $date && $date->format(DATE_RFC7231) === $header
+            ? max(0, $date->getTimestamp() - Date::now('UTC')->timestamp)
+            : null;
     }
 
     private static function mapObjects(array $row): array

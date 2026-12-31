@@ -11,6 +11,8 @@ return [
     'send_enabled' => env('AMYLA_INSIGHTS_SEND_ENABLED', false),
     // Opt in only after removing any manual Insights schedule.
     'schedule' => env('AMYLA_INSIGHTS_SCHEDULE', false),
+    // Use the application's asynchronous queue for per-second delivery.
+    'queue' => env('AMYLA_INSIGHTS_QUEUE', false),
     'origin' => env('AMYLA_INSIGHTS_ORIGIN', 'http://127.0.0.1:8001'),
     // Lab only. The live sender reads its credential at runtime, outside config:cache.
     'token' => env('AMYLA_INSIGHTS_TOKEN'),

@@ -40,7 +40,7 @@ Review the new temporary pseudonymous data and your backup and logging policies 
 | `true` | `false` | Store daily totals on the application server |
 | `true` | `true` | Store daily totals and allow the CLI to send pending reports |
 
-For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It sends changed UTC daily totals every 15 minutes when both switches are enabled. Remove any previous manual schedule first. Each revision replaces the previous snapshot, and an unchanged day requires no request.
+For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It sends changed UTC daily totals every 15 minutes when both switches are enabled. Remove any previous manual schedule first. Each site has its own stable minute. Set `AMYLA_INSIGHTS_QUEUE=true` only with a working asynchronous queue to spread starts within each minute. [Managed scheduling](docs/operations.md#scheduling-and-hibernation) also checks for due retries every minute. Each revision replaces the previous snapshot, and an unchanged day requires no request.
 
 Pausing collection or delivery leaves existing totals and pending revisions in place. Keep [scheduled cleanup](docs/operations.md#scheduling-and-hibernation) running to enforce the 180-day retention window. Local and test environments only deliver to loopback.
 

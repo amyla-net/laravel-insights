@@ -83,9 +83,15 @@ final class Doctor extends Command
             ! app()->isProduction() => 'production only',
             ! Insights::enabled() || config('insights.send_enabled') !== true => DeliverySchedule::frequentCleanup()
                 ? 'measurement cleanup every 15 minutes' : 'daily cleanup only',
-            default => 'every 15 minutes',
+            config('insights.queue') === true => 'per site every 15 minutes via queue, retries every minute',
+            default => 'per site every 15 minutes, retries every minute',
         });
         $this->line('Check php artisan schedule:list and verify TrackPageview on public routes.');
+        if (config('insights.schedule') === true && config('insights.queue') === true && ! DeliverySchedule::queueReady()) {
+            $this->error('Configure an asynchronous queue or disable AMYLA_INSIGHTS_QUEUE.');
+
+            return self::FAILURE;
+        }
         if (! $this->option('connect')) {
             if ($this->option('site') !== null) {
                 $this->error('Use --site with --connect.');

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Integration;
 
 use Amyla\Insights\Delivery;
+use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Http\Middleware\TrackPageview;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
@@ -208,7 +209,8 @@ final class RustLabTest extends DatabaseTestCase
             $this->post("https://{$site}/send")->assertRedirect();
         }
         $this->assertDatabaseCount('amyla_insights_visitors', 5);
-        $command = 'insights:send --limit=20 --group=1';
+        config(['insights.schedule' => true]);
+        $command = 'insights:dispatch '.array_key_first(DeliverySchedule::slots());
         $this->artisan($command)->expectsOutput("$site $day accepted")->assertSuccessful();
         $this->assertDatabaseHas('amyla_insights_days', ['revision' => 20, 'acknowledged' => 20]);
         $this->travelTo(now('UTC')->addDay()->setTime(0, 5));

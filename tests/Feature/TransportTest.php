@@ -190,4 +190,35 @@ final class TransportTest extends TestCase
         $this->assertSame(Delivery::Retry, $this->transport->send($this->sample()));
         $this->assertSame(1, $attempts);
     }
+
+    public function test_retry_after_accepts_only_seconds_or_a_valid_http_date_on_retriable_responses(): void
+    {
+        $this->travelTo('2026-12-26 12:00:00 UTC');
+        $cases = [
+            [429, '0123', Delivery::Retry, 123],
+            [503, 'Sat, 26 Dec 2026 12:20:00 GMT', Delivery::Retry, 1200],
+            [503, 'Sat, 26 Dec 2026 11:00:00 GMT', Delivery::Retry, 0],
+            [408, '0', Delivery::Retry, 0],
+            [429, '999999999999999999999999999', Delivery::Retry, PHP_INT_MAX],
+            [429, 'Sun, 26 Dec 2026 12:20:00 GMT', Delivery::Retry, null],
+            [429, 'next week', Delivery::Retry, null],
+            [429, '1.5', Delivery::Retry, null],
+            [429, '-3', Delivery::Retry, null],
+            [429, ['30', '60'], Delivery::Retry, null],
+            [409, '600', Delivery::Conflict, null],
+            [401, '600', Delivery::Rejected, null],
+            [200, '600', Delivery::Accepted, null],
+        ];
+        $sequence = Http::fakeSequence();
+        foreach ($cases as [$status, $value]) {
+            $sequence->push(['status' => 'accepted'], $status, ['Retry-After' => $value]);
+        }
+
+        foreach ($cases as [$status, , $result, $delay]) {
+            $attempt = $this->transport->attempt($this->sample());
+            $this->assertSame($result, $attempt->result, "HTTP $status");
+            $this->assertSame($delay, $attempt->retryAfter, "HTTP $status");
+        }
+        Http::assertSentCount(count($cases));
+    }
 }

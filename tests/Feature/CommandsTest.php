@@ -41,6 +41,25 @@ final class CommandsTest extends DatabaseTestCase
         $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 1, 'failures' => 0, 'lease' => null]);
     }
 
+    public function test_throttling_defers_even_an_updated_total_until_after_the_server_minimum(): void
+    {
+        $this->travelTo('2026-12-26 12:00:00 UTC');
+        $this->setupSender();
+        Http::fakeSequence()->push('', 429, ['Retry-After' => '1800'])->push(['status' => 'accepted']);
+        $reports = app(DailyReports::class);
+        $reports->record('example.org', '2026-12-26');
+        $this->artisan('insights:send')->assertFailed();
+        $reports->record('example.org', '2026-12-26');
+
+        $this->travel(1799)->seconds();
+        $this->artisan('insights:send')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->travel(31)->seconds();
+        $this->artisan('insights:send')->assertSuccessful();
+        Http::assertSentCount(2);
+        $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'failures' => 0, 'lease' => null]);
+    }
+
     public function test_a_verified_zero_never_overwrites_a_day_and_rejections_need_review(): void
     {
         $this->freezeTime();

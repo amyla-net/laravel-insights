@@ -149,13 +149,16 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertSame(1, $this->nextClaim()['failures']);
     }
 
-    public function test_retry_delay_doubles_to_one_hour_and_resets_after_success(): void
+    public function test_retry_delay_is_jittered_within_a_doubling_window_and_resets_after_success(): void
     {
         $this->reports->record('example.org', self::DAY, self::PAGE);
         $claim = $this->nextClaim();
         $original = $claim['payload'];
-        foreach ([60, 120, 240, 480, 960, 1920, 3600, 3600] as $i => $seconds) {
+        foreach ([60, 120, 240, 480, 960, 1920, 3600, 3600] as $i => $maximum) {
             $this->reports->settle($claim, $i === 0 ? Delivery::Unavailable : Delivery::Retry);
+            $seconds = DB::table('amyla_insights_days')->value('available_at') - now('UTC')->timestamp;
+            $this->assertGreaterThanOrEqual(intdiv($maximum, 2), $seconds);
+            $this->assertLessThanOrEqual($maximum, $seconds);
             $this->travel($seconds - 1)->seconds();
             $this->assertSame([], $this->pending());
             $this->travel(1)->second();
@@ -167,6 +170,74 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports->settle($claim, Delivery::Accepted);
         $this->reports->record('example.org', self::DAY);
         $this->assertSame(0, $this->nextClaim()['failures']);
+    }
+
+    public function test_retry_scan_respects_the_server_minimum_leases_and_scope_and_only_retries_failures(): void
+    {
+        $this->reports->record('example.org', self::PREVIOUS);
+        $this->reports->settle($this->nextClaim(), Delivery::Retry, 7200);
+        $seconds = DB::table('amyla_insights_days')->value('available_at') - now('UTC')->timestamp;
+        $this->assertGreaterThanOrEqual(7200, $seconds);
+        $this->assertLessThanOrEqual(7230, $seconds);
+
+        $this->reports->record('example.org', self::DAY);
+        $this->reports->record('example.com', self::DAY);
+        $retries = fn () => iterator_to_array($this->reports->claim(10, retriesOnly: true));
+        $this->travel($seconds - 1)->seconds();
+        $this->assertSame(['example.com', 'example.org'], $this->reports->pendingSites(Contract::sites()));
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $retries());
+        $this->travel(1)->second();
+        $this->assertSame(['example.org'], $this->reports->retrySites());
+        $this->assertSame(['example.org'], $this->reports->pendingSites(['example.org', 'unrelated.org']));
+
+        config(['insights.project' => 'different-site']);
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $this->reports->pendingSites(Contract::sites()));
+        config(['insights.project' => 'example-site']);
+
+        $retry = $retries();
+        $this->assertCount(1, $retry);
+        $this->assertSame(self::PREVIOUS, $retry[0]['day']);
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $retries());
+        $this->travel(120)->seconds();
+        $replacement = $retries()[0];
+        $this->reports->settle($retry[0], Delivery::Accepted);
+        $this->reports->settle($replacement, Delivery::Conflict);
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $retries());
+        $this->assertDatabaseHas('amyla_insights_days', ['day' => self::PREVIOUS, 'blocked' => 'conflict']);
+        $this->assertCount(2, $this->pending());
+    }
+
+    public function test_retry_sites_are_distinct_and_limited_by_earliest_due_failure(): void
+    {
+        $this->reports->record('example.org', self::DAY);
+        $this->reports->record('example.org', self::PREVIOUS);
+        $this->reports->record('example.com', self::DAY);
+        foreach ($this->pending() as $claim) {
+            $this->reports->settle($claim, Delivery::Retry, $claim['site'] === 'example.org' ? 100 : 200);
+        }
+        $this->travel(240)->seconds();
+        $this->assertSame(['example.org'], $this->reports->retrySites(1));
+        $this->assertSame(['example.org', 'example.com'], $this->reports->retrySites());
+        $this->assertSame(['example.org', 'example.com'], $this->reports->pendingSites(Contract::sites()));
+
+        config(['insights.enabled' => false]);
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $this->reports->pendingSites(Contract::sites()));
+    }
+
+    public function test_oversized_retry_hints_cannot_overflow_or_prevent_normal_expiry(): void
+    {
+        $this->reports->record('example.org', self::DAY);
+        $this->reports->settle($this->nextClaim(), Delivery::Retry, PHP_INT_MAX);
+        $this->travel(179)->days();
+        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $this->pending());
+        $this->travel(1)->day();
+        $this->assertSame(1, $this->reports->prune());
     }
 
     public function test_conflicts_and_rejections_are_blocked_independently_until_released(): void

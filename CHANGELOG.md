@@ -4,7 +4,8 @@
 
 - Support Laravel 13 from 13.25 alongside Laravel 12 from 12.66. Test both with PHP 8.4 and 8.5.
 - Guide migration publication with `insights:install` and verify local settings with `insights:doctor`. The explicit `--connect` option verifies project and site access without sending counters.
-- Add an optional 15-minute production schedule with staggered site groups and capacity for delayed days. Existing manual schedules and disabled defaults are preserved.
+- Add an optional 15-minute production schedule with per-site start minutes and optional delayed queue jobs for per-second staggering. Existing manual schedules and disabled defaults are preserved.
+- Check due retries every minute in managed mode. Respect `Retry-After` and randomize backoff while keeping pending revisions in the local database.
 
 ## 0.3.0 - 2026-12-29
 
