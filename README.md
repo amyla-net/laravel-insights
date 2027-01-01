@@ -8,7 +8,7 @@ Collection and delivery start disabled. No project or credential is bundled. The
 
 ## Install
 
-This branch supports PHP 8.4 or later within PHP 8, Laravel 12 from 12.66 or Laravel 13 from 13.25, and a transactional database. CI exercises PHP 8.4 and 8.5 with both Laravel versions, SQLite and PostgreSQL.
+This branch supports PHP 8.4 or later within PHP 8, Laravel 12 from 12.66 or Laravel 13 from 13.25, and a transactional database. CI exercises PHP 8.4 and 8.5 with both Laravel versions, SQLite, MySQL, PostgreSQL and Redis.
 
 **Beta branch** · The commands below target the new package version. The published 0.3.0 release supports Laravel 12 only and uses the [manual installation steps](https://github.com/amyla-net/laravel-insights/tree/v0.3.0).
 
@@ -113,7 +113,7 @@ composer lint
 composer test
 ```
 
-Optional [integration tests](docs/operations.md#integration-tests) exercise concurrent PostgreSQL writes and a real loopback receiver. The source repository also includes a release checklist.
+`composer test` runs the fast SQLite suite without Docker. From a source checkout, use `composer test:integration` to start disposable Redis, MySQL and PostgreSQL containers and run the [integration tests](docs/operations.md#integration-tests). Use `composer test:all` for both suites. The live loopback receiver tests run separately.
 
 ## License
 

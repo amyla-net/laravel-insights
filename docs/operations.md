@@ -190,7 +190,23 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 
 ## Integration tests
 
-- For `composer test:postgres`, use a disposable PostgreSQL database named `amyla_insights_ci` on loopback with user `postgres`, `AMYLA_TEST_PG_PASSWORD`, optional `AMYLA_TEST_PG_PORT`, PDO PostgreSQL and PCNTL. The test uses an isolated table prefix.
+Run `composer install` in a Git checkout. The integration commands use Bash and a local Docker Engine with `docker compose up --wait` support. PHPUnit runs on the host. Install the matching PDO drivers and PCNTL for concurrent database tests. Redis tests use the Predis development dependency and also exercise PhpRedis when its PHP extension is loaded.
+
+| Command | Coverage |
+| --- | --- |
+| `composer test` | Fast SQLite and array cache tests without Docker |
+| `composer test:redis` | Redis 7.4 with SQLite, scheduled heartbeats, shared request limits and retry deadlines |
+| `composer test:mysql` | MySQL 8.4 migrations, rollback, concurrent writers, outbox leases and shared delivery budget |
+| `composer test:postgres` | The same database tests on PostgreSQL 18 |
+| `composer test:integration` | Both database suites and Redis tests against each SQL engine |
+| `composer test:all` | Fast suite followed by the full Compose run |
+
+The runner starts only the requested services with temporary storage, per-run credentials and dynamic ports on `127.0.0.1`. It waits for health checks and removes its containers on exit, including test failures. The heartbeat tests advance Laravel's clock and simulate HTTP acknowledgements. Redis expiry still follows wall time.
+
+To reuse a disposable PostgreSQL server for `composer test:postgres` only, set `AMYLA_TEST_PG_PASSWORD` and optionally `AMYLA_TEST_PG_PORT` (default 5432). This uses the loopback database `amyla_insights_ci` as `postgres` with a random table prefix. Unset the password to have Compose start PostgreSQL again.
+
+### Separate receiver tests
+
 - For `composer test:lab`, run an empty compatible v1 and v2 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
 - The production client is isolated from global HTTP middleware and events. In tests call `Http::preventStrayRequests()` before resolving the client and fake the bound `LiveHttp` instance separately.
 
