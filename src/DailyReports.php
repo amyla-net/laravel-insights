@@ -9,7 +9,7 @@ namespace Amyla\Insights;
  *
  * @internal
  *
- * @phpstan-type Claim array{site: string, day: string, lease: string, revision: int, failures: int, payload: array}
+ * @phpstan-type Claim array{site: string, day: string, lease: string, revision: int, failures: int, available_at: int, payload: array}
  */
 interface DailyReports
 {
@@ -19,15 +19,21 @@ interface DailyReports
     public function markZero(string $site, string $day): bool;
 
     /**
+     * @param  list<string>  $sites
+     * @return array<string, int> Earliest availability per site up to the given timestamp, without a lease.
+     */
+    public function pendingSites(array $sites, int $through): array;
+
+    /**
      * Lease each report as it is consumed, never the entire batch up front.
      *
      * @param  list<string>|null  $sites  Optional managed schedule group.
      * @return iterable<Claim>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable;
+    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $preferFresh = true): iterable;
 
     /** @param  Claim  $claim */
-    public function settle(array $claim, Delivery $result): void;
+    public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void;
 
     public function unblock(string $site, string $day): bool;
 

@@ -4,16 +4,25 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use Dotenv\Dotenv;
 use Dotenv\Repository\Adapter\ArrayAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
 final class Transport
 {
+    public const MAX_EVENTS = 1000;
+
+    public const MAX_BATCH_BYTES = 524_288;
+
     private const LIVE_TOKEN = 'AMYLA_INSIGHTS_LIVE_TOKEN';
+
+    public function __construct(public readonly DeliveryBudget $budget = new DeliveryBudget) {}
 
     public function ready(): bool
     {
@@ -23,14 +32,20 @@ final class Transport
     /** @param  array<string, mixed>  $payload */
     public function send(array $payload): Delivery
     {
+        return $this->attempt($payload)->result;
+    }
+
+    /** @internal */
+    public function attempt(array $payload): DeliveryAttempt
+    {
         $destination = $this->destination();
         if ($destination === null) {
-            return Delivery::Unavailable;
+            return new DeliveryAttempt(Delivery::Unavailable);
         }
 
         try {
             if (! Contract::valid($payload)) {
-                return Delivery::Rejected;
+                return new DeliveryAttempt(Delivery::Rejected);
             }
 
             // Empty dimensions and events must also be JSON objects.
@@ -42,57 +57,112 @@ final class Transport
             }
             $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             if (strlen($body) > ($payload['schema_version'] === 2 ? 2_097_152 : 16_384)) {
-                return Delivery::Rejected;
+                return new DeliveryAttempt(Delivery::Rejected);
             }
         } catch (Throwable) {
-            return Delivery::Rejected;
+            return new DeliveryAttempt(Delivery::Rejected);
         }
 
         try {
-            return $this->outcome($this->post($destination, $body));
+            $response = $this->post($destination, $body);
+            if ($response === null) {
+                return new DeliveryAttempt(Delivery::Deferred);
+            }
+            $result = $this->outcome($response);
+
+            return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null);
         } catch (Throwable) {
             // The receiver may have committed. Keep exception text and credentials out of the outbox.
-            return Delivery::Retry;
+            return new DeliveryAttempt(Delivery::Retry);
         }
+    }
+
+    private function retryAfter(Response $response): ?int
+    {
+        $header = trim($response->header('Retry-After'));
+        if (preg_match('/\A[0-9]+\z/', $header)) {
+            return (int) $header;
+        }
+
+        // A strict IMF-fixdate round trip rejects relative dates, rollovers and duplicate headers.
+        if (strlen($header) !== 29) {
+            return null;
+        }
+        $date = DateTimeImmutable::createFromFormat(DATE_RFC7231, $header, new DateTimeZone('UTC'));
+
+        return $date && $date->format(DATE_RFC7231) === $header
+            ? max(0, $date->getTimestamp() - Date::now('UTC')->timestamp)
+            : null;
     }
 
     /** @return list<string> Only IDs explicitly confirmed by this receiver for this batch. */
     public function sendEvents(string $site, array $events): array
     {
+        return $this->attemptEvents($site, $events)->acknowledged;
+    }
+
+    /** @internal */
+    public static function encodeBatch(string $site, array $events, ?array $meta): string
+    {
+        $batch = ['schema_version' => 4, 'site' => $site, 'events' => $events];
+        if ($meta !== null) {
+            $batch['meta'] = $meta;
+        }
+
+        return json_encode($batch, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** @internal */
+    public function attemptEvents(string $site, array $events, ?array $meta = null): DeliveryAttempt
+    {
         if (Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)
-            || $events === [] || count($events) > 100 || ! array_is_list($events)
+            || ($events === []) !== ($meta['heartbeat'] ?? false)
+            || ($events === [] && (config('insights.schedule') !== true || ! isset($meta['scheduled_at'])))
+            || count($events) > self::MAX_EVENTS || ! array_is_list($events)
             || ($destination = $this->destination()) === null) {
-            return [];
+            return new DeliveryAttempt(Delivery::Retry);
         }
 
         try {
             $ids = [];
             foreach ($events as $event) {
                 if (! TrackingEvent::valid($event) || isset($ids[$event['id']])) {
-                    return [];
+                    return new DeliveryAttempt(Delivery::Retry);
                 }
                 $ids[$event['id']] = true;
             }
-            $body = json_encode(['schema_version' => 4, 'site' => $site, 'events' => $events], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $body = self::encodeBatch($site, $events, $meta);
+            if (strlen($body) > self::MAX_BATCH_BYTES) {
+                return new DeliveryAttempt(Delivery::Rejected, split: true);
+            }
             $response = $this->post($destination, $body);
+            if ($response === null) {
+                return new DeliveryAttempt(Delivery::Deferred);
+            }
             if (! $this->isJsonOk($response)) {
-                return [];
+                $result = $this->outcome($response);
+
+                return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null,
+                    split: in_array($response->status(), [409, 413, 422], true));
             }
             $reply = json_decode($response->body(), false, flags: JSON_THROW_ON_ERROR);
+            if ($events === []) {
+                return new DeliveryAttempt((array) $reply === ['heartbeat' => true] ? Delivery::Accepted : Delivery::Retry);
+            }
             $ack = $reply->acknowledged ?? null;
             if (! is_array($ack) || count((array) $reply) !== 1) {
-                return [];
+                return new DeliveryAttempt(Delivery::Retry);
             }
             foreach ($ack as $id) {
                 if (! is_string($id) || ! isset($ids[$id])) {
-                    return [];
+                    return new DeliveryAttempt(Delivery::Retry);
                 }
                 unset($ids[$id]);
             }
 
-            return $ack;
+            return new DeliveryAttempt($ids === [] ? Delivery::Accepted : Delivery::Retry, acknowledged: $ack);
         } catch (Throwable) {
-            return [];
+            return new DeliveryAttempt(Delivery::Retry);
         }
     }
 
@@ -111,6 +181,9 @@ final class Transport
 
         try {
             $response = $this->post($destination, json_encode(['site' => $site], JSON_THROW_ON_ERROR));
+            if ($response === null) {
+                return Delivery::Deferred;
+            }
             if (! $this->isJsonOk($response)) {
                 return $response->clientError() && ! in_array($response->status(), [408, 429], true)
                     ? Delivery::Rejected : Delivery::Retry;
@@ -127,12 +200,16 @@ final class Transport
     }
 
     /** @param  array{url: string, token: string, live: bool}  $destination */
-    private function post(array $destination, string $body): Response
+    private function post(array $destination, string $body): ?Response
     {
         $live = $destination['live'];
         $request = $live
             ? app(LiveHttp::class)->createPendingRequest()
             : Http::withoutGlobalConfiguration(static fn () => Http::createPendingRequest());
+
+        if (! $this->budget->take()) {
+            return null;
+        }
 
         return $request->acceptJson()
             ->withToken($destination['token'])

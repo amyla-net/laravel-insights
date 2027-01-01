@@ -74,7 +74,7 @@ final class Doctor extends Command
             config('insights.schedule') !== true => 'off',
             ! app()->isProduction() => 'production only',
             ! Insights::enabled() || config('insights.send_enabled') !== true => 'daily cleanup only',
-            default => 'every 15 minutes',
+            default => 'per site every 15 minutes in the background',
         });
         $this->line('Check php artisan schedule:list and verify TrackPageview on public routes.');
         if (! $this->option('connect')) {
@@ -112,6 +112,7 @@ final class Doctor extends Command
         }
 
         $this->error(match ($result) {
+            Delivery::Deferred => 'The project request budget is unavailable. Retry the connection check later.',
             Delivery::Unavailable => 'Check the receiver origin, environment and server credential.',
             Delivery::Rejected => 'Check project access, domain verification and the connection endpoint.',
             default => 'The receiver did not confirm the connection. Check reachability and retry later.',

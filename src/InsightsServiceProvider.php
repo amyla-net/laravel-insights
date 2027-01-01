@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use Amyla\Insights\Console\DispatchReports;
 use Amyla\Insights\Console\Doctor;
 use Amyla\Insights\Console\InstallInsights;
 use Amyla\Insights\Console\PruneReports;
@@ -52,7 +53,7 @@ final class InsightsServiceProvider extends ServiceProvider
                 $this->publishesMigrations([$file => database_path('migrations/'.basename($file))], $tag);
             }
             $this->callAfterResolving(Schedule::class, DeliverySchedule::register(...));
-            $this->commands([InstallInsights::class, Doctor::class, SendReports::class, ReportStatus::class, ReviewReport::class, PruneReports::class]);
+            $this->commands([InstallInsights::class, Doctor::class, DispatchReports::class, SendReports::class, ReportStatus::class, ReviewReport::class, PruneReports::class]);
         }
     }
 }

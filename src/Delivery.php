@@ -8,6 +8,7 @@ enum Delivery: string
 {
     case Accepted = 'accepted';
     case Duplicate = 'duplicate';
+    case Deferred = 'deferred';
     case Conflict = 'conflict';
     case Retry = 'retry';
     case Rejected = 'rejected';

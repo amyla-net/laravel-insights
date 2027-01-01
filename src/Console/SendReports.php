@@ -6,9 +6,7 @@ namespace Amyla\Insights\Console;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
-use Amyla\Insights\Delivery;
-use Amyla\Insights\DeliverySchedule;
-use Amyla\Insights\EventOutbox;
+use Amyla\Insights\DeliveryBatch;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -17,7 +15,7 @@ final class SendReports extends Command
 {
     protected $signature = 'insights:send
                             {--limit=10 : Maximum number of reports or batches per run (1-20)}
-                            {--group= : Run one site group from the managed schedule}
+                            {--group= : Manually send one legacy group of 16 sites}
                             {--completed : Only send completed UTC days}';
 
     protected $description = 'Deliver pending reports or events to Amyla Insights';
@@ -41,7 +39,9 @@ final class SendReports extends Command
         $sites = null;
         if (($group = $this->option('group')) !== null) {
             $index = filter_var($group, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
-            $sites = $index === false ? null : (DeliverySchedule::groups()[$index - 1] ?? null);
+            $configured = array_unique(Contract::sites());
+            sort($configured, SORT_STRING);
+            $sites = $index === false ? null : (array_chunk($configured, 16)[$index - 1] ?? null);
             if ($sites === null || $this->option('completed')) {
                 $this->error('Use a configured schedule group without --completed.');
 
@@ -60,30 +60,13 @@ final class SendReports extends Command
             return self::FAILURE;
         }
 
-        if (Contract::version() === 4) {
-            if (! app(EventOutbox::class)->send($transport, $limit, $sites, $this->option('completed'))) {
-                $this->error('Unconfirmed events remain in the outbox.');
+        $batch = new DeliveryBatch($reports, $transport);
 
-                return self::FAILURE;
-            }
-
-            return self::SUCCESS;
-        }
-        $failed = false;
-        foreach ($reports->claim($limit, $this->option('completed'), $sites) as $claim) {
-            $result = $transport->send($claim['payload']);
-            $reports->settle($claim, $result);
-            $this->line(sprintf('%s %s %s', $claim['site'], $claim['day'], $result->value));
-
-            if (! in_array($result, [Delivery::Accepted, Delivery::Duplicate], true)) {
-                $failed = true;
-            }
-            // A bad credential or sleeping receiver can affect every remaining day.
-            if (in_array($result, [Delivery::Retry, Delivery::Unavailable, Delivery::Rejected], true)) {
-                break;
-            }
+        $ok = $batch->send($limit, $sites, completed: $this->option('completed'), output: $this->line(...));
+        if ($transport->budget->deferred) {
+            $this->warn('Project request budget unavailable. Unsent data remains pending.');
         }
 
-        return $failed ? self::FAILURE : self::SUCCESS;
+        return $ok ? self::SUCCESS : self::FAILURE;
     }
 }

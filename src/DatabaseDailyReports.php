@@ -129,7 +129,7 @@ final class DatabaseDailyReports implements DailyReports
             && $day < Date::today('UTC')->toDateString() && $this->insert($site, $day, $totals);
     }
 
-    private function due(bool $completed): Builder
+    private function due(bool $completed, ?int $availableBy = null): Builder
     {
         $through = Date::today('UTC');
         if ($completed) {
@@ -140,14 +140,25 @@ final class DatabaseDailyReports implements DailyReports
             ->whereBetween('day', [Contract::earliest(), $through->toDateString()])
             ->whereColumn('revision', '>', 'acknowledged')
             ->whereNull('blocked')
-            ->where('available_at', '<=', Date::now('UTC')->timestamp);
+            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
+    }
+
+    public function pendingSites(array $sites, int $through): array
+    {
+        if (! Insights::enabled() || $sites === []) {
+            return [];
+        }
+
+        return $this->due(false, $through)->whereIn('site', $sites)
+            ->selectRaw('site, MIN(available_at) AS due_at')->groupBy('site')
+            ->orderBy('due_at')->orderBy('site')->pluck('due_at', 'site')->all();
     }
 
     /**
      * @param  list<string>|null  $sites
-     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}>
+     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, available_at:int, payload:array}>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable
+    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $preferFresh = true): iterable
     {
         if (! Insights::enabled() || Contract::version() === 4) {
             return;
@@ -156,12 +167,18 @@ final class DatabaseDailyReports implements DailyReports
         $query = $this->due($completed);
         if ($sites !== null) {
             // Reserve capacity for current totals even while draining an old backlog.
-            $query->whereIn('site', $sites)
-                ->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+            $query->whereIn('site', $sites);
+            if ($preferFresh) {
+                $query->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+            }
         }
         $candidates = $query->orderBy('available_at')->orderBy('day')->orderBy('site')
             ->limit($limit)->get(['day', 'site', 'revision', 'acknowledged', 'failures', 'available_at']);
         foreach ($candidates as $candidate) {
+            // Another sender may have received Retry-After while the previous report was in flight.
+            if (DeliveryAttempt::paused()) {
+                return;
+            }
             $lease = (string) Str::uuid();
             $row = DB::transaction(function () use ($completed, $candidate, $sites, $lease) {
                 // Claim on the writer and read one snapshot under the same lock. The network
@@ -189,6 +206,7 @@ final class DatabaseDailyReports implements DailyReports
                 'lease' => $lease,
                 'revision' => (int) $row->revision,
                 'failures' => (int) $row->failures,
+                'available_at' => (int) $candidate->available_at,
                 'payload' => is_array($totals)
                     ? $this->payload($row->site, $row->day, (int) $row->revision, $totals)
                     : [],
@@ -196,16 +214,18 @@ final class DatabaseDailyReports implements DailyReports
         }
     }
 
-    public function settle(array $claim, Delivery $result): void
+    public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void
     {
         $changes = match ($result) {
+            Delivery::Deferred => ['available_at' => $claim['available_at']],
             Delivery::Accepted, Delivery::Duplicate => [
                 // A busy site goes behind older due rows when its next revision arrives.
                 'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => Date::now('UTC')->timestamp,
             ],
             Delivery::Retry, Delivery::Unavailable => [
                 'failures' => $claim['failures'] + 1,
-                'available_at' => Date::now('UTC')->timestamp + min(3600, 60 * (2 ** min(6, $claim['failures']))),
+                // available_at has second precision. Never round a server minimum down.
+                'available_at' => Date::now('UTC')->ceilSecond()->timestamp + DeliveryAttempt::retryDelay($claim['failures'], $retryAfter),
             ],
             Delivery::Conflict, Delivery::Rejected => ['blocked' => $result->value, 'available_at' => 0],
         };
