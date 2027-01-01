@@ -7,6 +7,7 @@ namespace Tests\Integration;
 use Amyla\Insights\Delivery;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Http\Middleware\TrackPageview;
+use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -15,7 +16,7 @@ use Tests\DatabaseTestCase;
 /** Explicitly run against an isolated loopback receiver with a synthetic site. */
 final class EventLabTest extends DatabaseTestCase
 {
-    public function test_one_pageview_survives_an_ambiguous_delivery(): void
+    private function lab(): string
     {
         $site = getenv('AMYLA_TEST_LAB_SITE') ?: 'example.org';
         $port = filter_var(getenv('AMYLA_TEST_LAB_PORT'), FILTER_VALIDATE_INT);
@@ -30,6 +31,25 @@ final class EventLabTest extends DatabaseTestCase
             'insights.token' => getenv('AMYLA_TEST_LAB_TOKEN'),
         ]);
         (require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php')->up();
+
+        return $site;
+    }
+
+    public function test_a_one_cent_payment_and_two_partial_refunds_reach_the_lab(): void
+    {
+        $site = $this->lab();
+        config(['insights.commerce_since' => [$site => now('UTC')->toDateString()]]);
+        $this->assertTrue(Insights::revenue('order.paid', 1, 'EUR', $site));
+        $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', $site));
+        $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', $site));
+        $this->assertDatabaseCount(EventOutbox::TABLE, 3);
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 0);
+    }
+
+    public function test_one_pageview_survives_an_ambiguous_delivery(): void
+    {
+        $site = $this->lab();
         $transport = app(Transport::class);
         $this->assertSame(Delivery::Accepted, $transport->check($site));
         Route::get('/article/{slug}', fn () => 'OK')->middleware(TrackPageview::class);

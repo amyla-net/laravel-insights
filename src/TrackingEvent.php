@@ -32,6 +32,12 @@ final class TrackingEvent
         return is_string($value) && preg_match('/\A[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}\z/', $value) === 1;
     }
 
+    public static function payment(string $name, mixed $amountMinor, string $currency): bool
+    {
+        return in_array($name, ['order.paid', 'order.refunded'], true) && $currency === 'EUR'
+            && is_int($amountMinor) && $amountMinor >= 1 && $amountMinor <= 1_000_000_000_000;
+    }
+
     public static function valid(array $event): bool
     {
         if (! is_string($event['id'] ?? null) || ! Str::isUuid($event['id'], 4)
@@ -39,6 +45,10 @@ final class TrackingEvent
             || ! array_key_exists('visitor', $event)
             || ($event['visitor'] !== null && (! is_string($event['visitor']) || ! preg_match('/\A[0-9a-f]{64}\z/', $event['visitor'])))) {
             return false;
+        }
+        if (($event['type'] ?? null) === 'payment') {
+            return count($event) === 7 && is_string($event['name'] ?? null) && is_string($event['currency'] ?? null)
+                && self::payment($event['name'], $event['amount_minor'] ?? null, $event['currency']);
         }
         if (($event['type'] ?? null) === 'event') {
             return count($event) === 5 && is_string($event['name'] ?? null) && Contract::event($event['name']);

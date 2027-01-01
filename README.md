@@ -90,6 +90,10 @@ Insights::recordEvent('subscription.renewed', 'example.com');
 
 Pass a canonical configured site. The worker API writes immediately and participates in the default connection's transaction. Applications must enforce consent and deduplicate inbound webhooks or job retries before calling it. Replaying a delivery of an already counted day is safe.
 
+## Pilot payments
+
+For the optional v4 pilot, see [individual payments and refunds](docs/operations.md#individual-payments-and-refunds). Each confirmed amount is one event. Use one call per business operation and handle webhook deduplication in the application.
+
 ## Data and storage
 
 The middleware accepts successful HTML GET navigations. It ignores common bots, previews, prefetches, AJAX navigations, excluded paths and requests with DNT or GPC set to 1. Reloads count again. Bot detection is approximate.
