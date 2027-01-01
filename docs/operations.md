@@ -264,3 +264,23 @@ The test confirms an idle heartbeat and drains 8,000 preloaded synthetic pagevie
 ### Retention
 
 Daily cleanup never deletes pending v4 rows. Monitor backlog age, failures and free space. A receiver can reject events outside its retention window. Investigate these with the receiver operator before any manual cleanup. Keep the application database protected and backed up. Run the separate Laravel-to-Rust test with a disposable event lab and the existing lab environment variables using `vendor/bin/phpunit tests/Integration/EventLabTest.php`.
+
+### Individual payments and refunds
+
+Only v4 supports monetary observations. They are disabled by default. In the pilot configuration, set `commerce_since` to a map of canonical sites and first eligible UTC dates, such as `['shop.example.org' => '2027-01-01']`. The site must also be configured for regular capture. Keep both switches disabled until the separate payment receiver has been verified.
+
+```php
+use Amyla\Insights\Insights;
+
+// Call once inside the transaction that confirms and deduplicates this operation.
+$recorded = Insights::revenue('order.paid', 6750, 'EUR', 'shop.example.org');
+
+// A later partial refund has its own ID and occurrence time.
+$refunded = Insights::revenue('order.refunded', 250, 'EUR', 'shop.example.org', $refundedAt);
+```
+
+Use positive integer gross cents up to 1,000,000,000,000. An optional DateTimeInterface supplies the actual instant and is converted to UTC. Future instants, dates outside the 180-day receiver window, disabled sites, unsupported currencies and invalid amounts return false. Check the result in your application. Database failures propagate to the caller. Use the same database connection as the business transaction. Keep provider IDs and deduplication in the shop. Never send order or customer identifiers.
+
+A worker can record a payment without a request or visitor key. A direct HTTP call checks request scope and opt-outs. A supplied historical timestamp leaves the visitor key null. A refund may arrive alone. Multiple partial refunds and identical payments remain separate. A regular event with the same name stays a separate observation without an amount. For a single payment use only the revenue call. The receiver can calculate totals from payment events. The package creates no monetary totals or synthetic zeros.
+
+Removing a commerce start date stops new monetary capture for that site. Drain the v4 outbox before changing protocols or removing a site. Previously stored events remain eligible for delivery while sending is enabled.

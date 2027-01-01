@@ -25,6 +25,8 @@ return [
 
     // Canonical domains also accept www. By default use the host from APP_URL.
     'sites' => null,
+    // Optional v4 payment capture, keyed by canonical site and first UTC day.
+    'commerce_since' => [],
     'except' => [
         'telescope', 'telescope/*', 'horizon', 'horizon/*',
         'robots.txt', 'sitemap.xml',

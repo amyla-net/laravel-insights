@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Amyla\Insights;
 
+use DateTimeImmutable;
+use DateTimeInterface;
+use DateTimeZone;
 use Illuminate\Support\Facades\Date;
 
 final class Insights
@@ -41,6 +44,47 @@ final class Insights
         }
 
         app(DailyReports::class)->record($site, Date::today('UTC')->toDateString(), null, [$name]);
+    }
+
+    /** Record one confirmed gross amount in the application's idempotent business transaction. */
+    public static function revenue(
+        string $event,
+        mixed $amountMinor,
+        string $currency,
+        string $site,
+        ?DateTimeInterface $occurredAt = null,
+    ): bool {
+        if (! self::enabled() || Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)
+            || ! TrackingEvent::payment($event, $amountMinor, $currency)) {
+            return false;
+        }
+        $now = Date::now('UTC')->toDateTimeImmutable();
+        $at = $occurredAt === null ? $now : DateTimeImmutable::createFromInterface($occurredAt)->setTimezone(new DateTimeZone('UTC'));
+        $day = $at->format('Y-m-d');
+        $starts = config('insights.commerce_since');
+        $since = is_array($starts) ? ($starts[$site] ?? null) : null;
+        if (! is_string($since) || ! preg_match('/\A(\d{4})-(\d{2})-(\d{2})\z/', $since, $parts)
+            || ! checkdate((int) $parts[2], (int) $parts[3], (int) $parts[1])
+            || $at > $now || $day < $since || ! Contract::validDay($day)) {
+            return false;
+        }
+
+        $visitor = null;
+        if (! app()->runningInConsole() || request()->route() !== null) {
+            if (app(RequestClassifier::class)->site(request()) !== $site) {
+                return false;
+            }
+            // A historical payment does not identify the visitor making the current request.
+            if ($occurredAt === null) {
+                $visitor = app(EventRecorder::class)->visitor(request(), $site, $at);
+            }
+        }
+
+        app(EventOutbox::class)->append($site, [TrackingEvent::base('payment', $at, $visitor) + [
+            'name' => $event, 'amount_minor' => $amountMinor, 'currency' => $currency,
+        ]]);
+
+        return true;
     }
 
     /** Call once the application has confirmed the side effect, not on form submission. */

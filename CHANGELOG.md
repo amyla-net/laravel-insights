@@ -9,6 +9,7 @@
 - Coordinate manual sends, scheduled delivery and connection checks through a shared cache with atomic locks. Limit each project to 20 requests per rolling minute.
 - Batch up to 1,000 v4 events within 512 KiB including delivery diagnostics. Split rejected batches and report idle sites every six hours through the managed schedule. Upgrade the receiver first.
 - Add opt-in v4 event delivery with distinct IDs, UTC timestamps, a durable outbox and explicit per-event acknowledgements. Existing configurations retain their daily report format.
+- Record individual v4 gross payments and refunds in EUR cents for explicitly configured sites.
 
 ## 0.3.0 - 2026-12-29
 
