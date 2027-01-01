@@ -14,6 +14,10 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Http;
 use Throwable;
 
+/**
+ * @phpstan-import-type Metadata from DeliveryRun
+ * @phpstan-import-type Event from TrackingEvent
+ */
 final class Transport
 {
     public const MAX_EVENTS = 1000;
@@ -35,7 +39,11 @@ final class Transport
         return $this->attempt($payload)->result;
     }
 
-    /** @internal */
+    /**
+     * @internal
+     *
+     * @param  array<string, mixed>  $payload
+     */
     public function attempt(array $payload): DeliveryAttempt
     {
         $destination = $this->destination();
@@ -95,13 +103,21 @@ final class Transport
             : null;
     }
 
-    /** @return list<string> Only IDs explicitly confirmed by this receiver for this batch. */
+    /**
+     * @param  list<Event>  $events
+     * @return list<string> Only IDs explicitly confirmed by this receiver for this batch.
+     */
     public function sendEvents(string $site, array $events): array
     {
         return $this->attemptEvents($site, $events)->acknowledged;
     }
 
-    /** @internal */
+    /**
+     * @internal
+     *
+     * @param  list<Event>  $events
+     * @param  Metadata|null  $meta
+     */
     public static function encodeBatch(string $site, array $events, ?array $meta): string
     {
         $batch = ['schema_version' => 4, 'site' => $site, 'events' => $events];
@@ -112,7 +128,12 @@ final class Transport
         return json_encode($batch, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
     }
 
-    /** @internal */
+    /**
+     * @internal
+     *
+     * @param  array<array-key, array<string, mixed>>  $events
+     * @param  Metadata|null  $meta
+     */
     public function attemptEvents(string $site, array $events, ?array $meta = null): DeliveryAttempt
     {
         if (Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)

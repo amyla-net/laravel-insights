@@ -11,7 +11,12 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
 
-/** @internal One durable outbound snapshot per environment, project, site and UTC day. */
+/**
+ * @internal One durable outbound snapshot per environment, project, site and UTC day.
+ *
+ * @phpstan-import-type Totals from DailyReports
+ * @phpstan-import-type Payload from DailyReports
+ */
 final class DatabaseDailyReports implements DailyReports
 {
     private function rows(): Builder
@@ -29,6 +34,7 @@ final class DatabaseDailyReports implements DailyReports
         return $this->rows()->where('site', $site)->where('day', $day);
     }
 
+    /** @return Totals */
     private function blank(): array
     {
         $actions = Contract::version() === 1 ? ['contacts' => 0] : ['events' => []];
@@ -36,6 +42,7 @@ final class DatabaseDailyReports implements DailyReports
         return ['views' => 0] + $actions + array_fill_keys(Contract::DIMENSIONS, []);
     }
 
+    /** @param  Totals  $totals */
     private function insert(string $site, string $day, array $totals): bool
     {
         return $this->rows()->insertOrIgnore([
@@ -48,6 +55,10 @@ final class DatabaseDailyReports implements DailyReports
         ]) === 1;
     }
 
+    /**
+     * @param  Totals  $totals
+     * @return Payload|array{} Empty if stored fields cannot be included in the report.
+     */
     private function payload(string $site, string $day, int $revision, array $totals): array
     {
         if (array_diff_key($totals, $this->blank())) {
@@ -62,6 +73,12 @@ final class DatabaseDailyReports implements DailyReports
         ] + $totals;
     }
 
+    /**
+     * @param  Totals  $totals
+     * @param  array<value-of<Contract::DIMENSIONS>, string>|null  $dimensions
+     * @param  list<string>  $events
+     * @return Totals
+     */
     private function increment(array $totals, ?array $dimensions, array $events): array
     {
         if ($dimensions !== null) {
@@ -80,7 +97,6 @@ final class DatabaseDailyReports implements DailyReports
         return $totals;
     }
 
-    /** @param  list<string>  $events */
     public function record(string $site, string $day, ?array $dimensions = null, array $events = []): void
     {
         if (! Insights::enabled()) {
@@ -154,10 +170,6 @@ final class DatabaseDailyReports implements DailyReports
             ->orderBy('due_at')->orderBy('site')->pluck('due_at', 'site')->all();
     }
 
-    /**
-     * @param  list<string>|null  $sites
-     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, available_at:int, payload:array}>
-     */
     public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $preferFresh = true): iterable
     {
         if (! Insights::enabled() || Contract::version() === 4) {

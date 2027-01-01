@@ -12,6 +12,7 @@ use InvalidArgumentException;
 use LogicException;
 use Tests\DatabaseTestCase;
 
+/** @phpstan-import-type Claim from DailyReports */
 final class DailyReportsTest extends DatabaseTestCase
 {
     private const DAY = '2026-12-26';
@@ -36,11 +37,13 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports = app(DailyReports::class);
     }
 
+    /** @return list<Claim> */
     private function pending(int $limit = 10): array
     {
         return iterator_to_array($this->reports->claim($limit), false);
     }
 
+    /** @return Claim */
     private function nextClaim(): array
     {
         $items = $this->pending(1);

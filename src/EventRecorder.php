@@ -12,6 +12,10 @@ final class EventRecorder
 {
     public function __construct(private EventOutbox $outbox, private RequestClassifier $classifier) {}
 
+    /**
+     * @param  array{pages: string, referrers: string, countries: string, devices: string, browsers: string}|null  $page
+     * @param  list<array{name: string, at: DateTimeImmutable}>  $actions
+     */
     public function record(Request $request, string $site, DateTimeImmutable $at, ?array $page, array $actions): void
     {
         $class = $this->classifier->visitorClass($request);
@@ -40,6 +44,7 @@ final class EventRecorder
         $this->outbox->append($site, $events);
     }
 
+    /** @param  array{string, string|null, string}|null  $class  Browser family, major version, device class. */
     public function visitor(Request $request, string $site, DateTimeImmutable $time, ?array $class = null): ?string
     {
         [$browser, $major, $device] = $class ?? $this->classifier->visitorClass($request);
@@ -56,6 +61,7 @@ final class EventRecorder
         ]), $key);
     }
 
+    /** @return array<value-of<TrackingEvent::TAGS>, string> */
     private function campaign(Request $request): array
     {
         // PHP folds repeated query keys and rewrites dots. Only copy unambiguous campaign codes.

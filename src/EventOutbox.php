@@ -12,7 +12,15 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
 
-/** @internal A lease is temporary. Only explicit acknowledgements remove events. */
+/**
+ * @internal A lease is temporary. Only explicit acknowledgements remove events.
+ *
+ * @phpstan-import-type Metadata from DeliveryRun
+ * @phpstan-import-type Event from TrackingEvent
+ *
+ * @phpstan-type Rows Collection<int, \stdClass>
+ * @phpstan-type Availability Collection<int, int>
+ */
 final class EventOutbox
 {
     public const TABLE = 'amyla_insights_events';
@@ -24,6 +32,7 @@ final class EventOutbox
         }
     }
 
+    /** @return array{environment: string, project: string} */
     private function scope(): array
     {
         if (! Insights::storageAllowed()) {
@@ -43,6 +52,7 @@ final class EventOutbox
         return $this->rows()->count();
     }
 
+    /** @param  list<Event>  $events */
     public function append(string $site, array $events): void
     {
         if (! Insights::enabled() || Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)) {
@@ -66,6 +76,7 @@ final class EventOutbox
         }, attempts: 3);
     }
 
+    /** @param  list<string>|null  $sites */
     private function due(?array $sites, bool $completed, ?int $availableBy = null): Builder
     {
         return $this->rows()->whereIn('site', Contract::sites())
@@ -74,7 +85,10 @@ final class EventOutbox
             ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
     }
 
-    /** @return array<string, int> Earliest availability per site, without a lease. */
+    /**
+     * @param  list<string>  $sites
+     * @return array<string, int> Earliest availability per site, without a lease.
+     */
     public function pendingSites(array $sites, int $through): array
     {
         return $this->due($sites, false, $through)
@@ -82,6 +96,10 @@ final class EventOutbox
             ->orderBy('due_at')->orderBy('site')->pluck('due_at', 'site')->all();
     }
 
+    /**
+     * @param  list<string>|null  $sites
+     * @return array{string, string, Rows, Availability, string|null}|null
+     */
     private function claim(?array $sites, bool $completed, bool $preferFresh): ?array
     {
         // Fresh rows have available_at = 0. Reserve a turn for due retries and expired leases.
@@ -114,6 +132,7 @@ final class EventOutbox
         return [$lease, $site, $rows, $availability, $first->lease];
     }
 
+    /** @param  Availability  $availability  Original timestamps keyed by row ID. */
     private function restore(Builder $owned, Collection $availability, ?string $previous): void
     {
         foreach ($availability->groupBy(fn ($at) => $at, preserveKeys: true) as $at => $group) {
@@ -121,6 +140,7 @@ final class EventOutbox
         }
     }
 
+    /** @return Metadata */
     private function metadata(DeliveryRun $run, string $site): array
     {
         $rows = $this->rows()->where('site', $site);
@@ -131,7 +151,14 @@ final class EventOutbox
         return $run->meta($site, (int) $stats->pending, (int) $stats->retries, $age);
     }
 
-    /** Count the exact JSON envelope, event bytes and separating commas. */
+    /**
+     * Count the exact JSON envelope, event bytes and separating commas.
+     *
+     * @param  Metadata  $meta
+     * @param  Rows  $rows
+     * @param  Availability  $availability
+     * @return array{list<Event>, Rows}
+     */
     private function pack(string $site, array $meta, Collection $rows, Builder $owned, Collection $availability, ?string $previous): array
     {
         $bytes = strlen(Transport::encodeBatch($site, [], $meta));
@@ -154,6 +181,7 @@ final class EventOutbox
         return [$events, $rows];
     }
 
+    /** @param  Rows  $rows */
     private function split(Builder $owned, Collection $rows): void
     {
         DB::transaction(function () use ($owned, $rows): void {
@@ -179,6 +207,7 @@ final class EventOutbox
         return in_array($attempt->result, [Delivery::Accepted, Delivery::Deferred], true);
     }
 
+    /** @param  list<string>|null  $sites */
     public function send(
         Transport $transport,
         int $limit,

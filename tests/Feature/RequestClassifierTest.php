@@ -200,6 +200,7 @@ final class RequestClassifierTest extends TestCase
         }
     }
 
+    /** @return iterable<int, array{string, string, string}> */
     public static function agents(): iterable
     {
         yield ['Mozilla/5.0 (iPhone) Mobile/15 Safari/604.1', 'mobile', 'safari'];
@@ -288,6 +289,7 @@ final class RequestClassifierTest extends TestCase
         $this->assertNull($classifier->contact($this->visit('https://beta.example.com/contact', 'contact.submit', 'POST')));
     }
 
+    /** @return iterable<int, array{string, string}> */
     public static function ignoredHeaders(): iterable
     {
         yield ['DNT', '1'];

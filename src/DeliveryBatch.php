@@ -9,6 +9,7 @@ final class DeliveryBatch
 {
     public readonly DeliveryRun $run;
 
+    /** @param  array<string, int>  $schedule  Target timestamps by site. */
     public function __construct(private DailyReports $reports, private Transport $transport, array $schedule = [])
     {
         $this->run = new DeliveryRun($schedule);

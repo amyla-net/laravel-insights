@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 final class DatabaseTest extends IntegrationTestCase
 {
+    /** @return iterable<string, array{int, string, string}> */
     public static function protocols(): iterable
     {
         yield 'individual' => [4, '', ''];

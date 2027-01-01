@@ -7,16 +7,37 @@ namespace Amyla\Insights;
 use DateTimeImmutable;
 use Illuminate\Support\Str;
 
-/** @internal The same allowlist applies before storage and before delivery. */
+/**
+ * @internal The same allowlist applies before storage and before delivery.
+ *
+ * @phpstan-type Action array{id: string, at: string, type: 'event', visitor: string|null, name: string}
+ * @phpstan-type Payment array{
+ *     id: string, at: string, type: 'payment', visitor: string|null,
+ *     name: string, amount_minor: int, currency: string
+ * }
+ * @phpstan-type Pageview array{
+ *     id: string, at: string, type: 'pageview', visitor: string|null,
+ *     automated: bool, page: string, referrer: string, country: string,
+ *     browser: string, major: int|null, device: string, campaign?: array<string, string>
+ * }
+ * @phpstan-type Event Action|Payment|Pageview
+ */
 final class TrackingEvent
 {
     public const TAGS = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term'];
 
+    /** @return Action */
     public static function action(string $name, DateTimeImmutable $at, ?string $visitor = null): array
     {
         return self::base('event', $at, $visitor) + ['name' => $name];
     }
 
+    /**
+     * @template T of string
+     *
+     * @param  T  $type
+     * @return array{id: string, at: string, type: T, visitor: string|null}
+     */
     public static function base(string $type, DateTimeImmutable $at, ?string $visitor): array
     {
         return [
@@ -38,6 +59,11 @@ final class TrackingEvent
             && is_int($amountMinor) && $amountMinor >= 1 && $amountMinor <= 1_000_000_000_000;
     }
 
+    /**
+     * @param  array<string, mixed>  $event
+     *
+     * @phpstan-assert-if-true =Event $event
+     */
     public static function valid(array $event): bool
     {
         if (! is_string($event['id'] ?? null) || ! Str::isUuid($event['id'], 4)

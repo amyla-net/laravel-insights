@@ -18,6 +18,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\DatabaseTestCase;
 use Tests\Fixtures\ContactFormRequest;
 
+/** @phpstan-import-type Totals from \Amyla\Insights\DailyReports */
 final class MiddlewareTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -31,6 +32,7 @@ final class MiddlewareTest extends DatabaseTestCase
             ->middleware(TrackPageview::class)->name('home');
     }
 
+    /** @return Totals */
     private function totals(string $site, int $revision): array
     {
         $row = DB::table('amyla_insights_days')->where('site', $site)->sole();
@@ -123,6 +125,7 @@ final class MiddlewareTest extends DatabaseTestCase
         $this->assertSame(1, $this->totals('example.org', 1)['contacts']);
     }
 
+    /** @return iterable<string, array{int, bool, bool}> */
     public static function contactResponses(): iterable
     {
         yield 'no confirmation' => [200, false, false];

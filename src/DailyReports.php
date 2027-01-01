@@ -9,11 +9,27 @@ namespace Amyla\Insights;
  *
  * @internal
  *
- * @phpstan-type Claim array{site: string, day: string, lease: string, revision: int, failures: int, available_at: int, payload: array}
+ * @phpstan-type Counts array<string, int>
+ * @phpstan-type Totals array{
+ *     views: int, contacts?: int, events?: Counts,
+ *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
+ * }
+ * @phpstan-type Payload array{
+ *     schema_version: int, revision: int, site: string, date: string,
+ *     views: int, contacts?: int, events?: Counts,
+ *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
+ * }
+ * @phpstan-type Claim array{
+ *     site: string, day: string, lease: string, revision: int,
+ *     failures: int, available_at: int, payload: Payload|array{}
+ * }
  */
 interface DailyReports
 {
-    /** @param  list<string>  $events  Confirmed names, independent of the optional page view. */
+    /**
+     * @param  array<string, string>|null  $dimensions
+     * @param  list<string>  $events  Confirmed names, independent of the optional page view.
+     */
     public function record(string $site, string $day, ?array $dimensions = null, array $events = []): void;
 
     public function markZero(string $site, string $day): bool;
