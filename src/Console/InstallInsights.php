@@ -43,9 +43,6 @@ final class InstallInsights extends Command
         if (! $this->prepareMigrations()) {
             return self::FAILURE;
         }
-        if (($this->option('events') || Contract::version() === 4) && ! $this->prepareEvents()) {
-            return self::FAILURE;
-        }
         if ($this->option('config') && $this->call('vendor:publish', ['--tag' => ['amyla-insights-config']]) !== self::SUCCESS) {
             return self::FAILURE;
         }
@@ -62,53 +59,41 @@ final class InstallInsights extends Command
         return self::SUCCESS;
     }
 
-    private function prepareEvents(): bool
+    private function prepareMigrations(): bool
     {
-        $files = glob(database_path('migrations/*_create_amyla_insights_events_table.php'));
-        if ($files && count($files) === 1) {
-            return true;
-        }
-
+        // Laravel may have replaced the original timestamps on publication.
+        $create = glob(database_path('migrations/*_create_amyla_insights_days_table.php'));
+        $scope = glob(database_path('migrations/*_scope_amyla_insights_days_by_project.php'));
+        $tags = [];
         try {
-            if ($files === [] && ! Schema::hasTable('amyla_insights_events')) {
-                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-events']]) === self::SUCCESS;
+            if ($create && $scope && count($create) === 1 && count($scope) === 1 && $create[0] < $scope[0]) {
+                $this->line('Keeping the existing Insights migrations.');
+            } elseif ($create === [] && $scope === [] && ! Schema::hasTable('amyla_insights_days')) {
+                $tags[] = 'amyla-insights-migrations';
+            } else {
+                $this->error('Existing table or partial migration set. Review the upgrade steps in docs/operations.md.');
+
+                return false;
+            }
+
+            if ($this->option('events') || Contract::version() === 4) {
+                $events = glob(database_path('migrations/*_create_amyla_insights_events_table.php'));
+                if ($events === [] && ! Schema::hasTable('amyla_insights_events')) {
+                    $tags[] = 'amyla-insights-events';
+                } elseif (! $events || count($events) !== 1) {
+                    $this->error('Review existing events tables and migrations before enabling v4.');
+
+                    return false;
+                }
             }
         } catch (Throwable) {
             $this->error('Check the database connection before publishing migrations.');
 
             return false;
         }
-        $this->error('Review existing events tables and migrations before enabling v4.');
 
-        return false;
-    }
-
-    private function prepareMigrations(): bool
-    {
-        // Laravel may have replaced the original timestamps on publication.
-        $create = glob(database_path('migrations/*_create_amyla_insights_days_table.php'));
-        $scope = glob(database_path('migrations/*_scope_amyla_insights_days_by_project.php'));
-        if ($create && $scope && count($create) === 1 && count($scope) === 1 && $create[0] < $scope[0]) {
-            $this->line('Keeping the existing Insights migrations.');
-
-            return true;
-        }
-
-        if ($create === [] && $scope === []) {
-            try {
-                $installed = Schema::hasTable('amyla_insights_days');
-            } catch (Throwable) {
-                $this->error('Check the database connection before publishing migrations.');
-
-                return false;
-            }
-            if (! $installed) {
-                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-migrations']]) === self::SUCCESS;
-            }
-        }
-
-        $this->error('Existing table or partial migration set. Review the upgrade steps in docs/operations.md.');
-
-        return false;
+        // One publish call keeps the event migration last when Laravel rewrites timestamps.
+        // Its rollback guard must run before either daily migration is reversed.
+        return $tags === [] || $this->call('vendor:publish', ['--tag' => $tags]) === self::SUCCESS;
     }
 }

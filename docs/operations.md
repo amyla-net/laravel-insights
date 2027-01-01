@@ -191,7 +191,15 @@ The unreleased v4 pilot stores each eligible observation in a separate database 
 
 1. For an internal test, pin the reviewed commit of `dev-main` in the application's Composer lockfile. Use an isolated test database and a matching loopback receiver. Keep both switches off while preparing. Drain any legacy outbox before changing protocols. Switch at a UTC day boundary to keep reports comparable.
 2. Run `php artisan insights:install --config --events --project=example-shop` and review the migrations before migrating. Set the integer `schema_version` to `4` in `config/insights.php`. Publishing the additional migration alone leaves the protocol unchanged. Preserve existing project and site bindings. Clear stale configuration and restart workers.
-3. Attach TrackPageview to selected public routes. Check `insights:doctor --connect` for each site before enabling capture in the test. The v4 probe sends only the site. Check pending event counts with `insights:status` before enabling delivery. The optional scheduler and `insights:send` use the event outbox in this mode. Drain it before reverting to a daily protocol. The rollback migration refuses to delete a populated event table.
+3. Attach TrackPageview to selected public routes. Check `insights:doctor --connect` for each site before enabling capture in the test. The v4 probe sends only the site. Check pending event counts with `insights:status` before enabling delivery. The optional scheduler and `insights:send` use the event outbox in this mode.
+
+### Reverting the v4 pilot
+
+The event migration **refuses automatic rollback even when the table looks empty**. A replica can lag and a writer can commit after an empty check. Laravel stops when it reaches this migration and keeps its history entry. Run unrelated migrations in a separate batch if they need independent rollback.
+
+To return to daily reports, pause incoming traffic and producers, let in-flight writes finish and drain the outbox with the v4 sender. Check pending events for each environment and project. Then disable capture and delivery, restore the previous application configuration and restart workers. Keep the table and migration in place. If delivery is unavailable, preserve the pending rows for later recovery.
+
+If you published an earlier pilot migration, compare its `down()` method with the current package and update that method in the application before any rollback. Keep the published filename. Package updates and repeated installs preserve existing migration files.
 
 ### Capture and data handling
 

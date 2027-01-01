@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
+use LogicException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 final class InstallationTest extends TestCase
@@ -46,6 +49,48 @@ final class InstallationTest extends TestCase
         }
         $this->artisan('insights:doctor')->assertSuccessful();
         $this->assertFalse(Insights::enabled());
+    }
+
+    #[TestWith([false], 'empty outbox')]
+    #[TestWith([true], 'pending event')]
+    public function test_rollback_preserves_the_published_event_table_and_migration_history(bool $pending): void
+    {
+        config(['insights.project' => 'example-shop', 'app.url' => 'https://shop.example.org', 'insights.schema_version' => 4]);
+        $this->artisan('insights:install --events')->assertSuccessful();
+        $this->artisan('migrate')->assertSuccessful();
+        $migrator = app('migrator');
+        $history = $migrator->getRepository()->getRan();
+        $this->assertStringEndsWith('_create_amyla_insights_events_table', end($history));
+
+        if ($pending) {
+            config(['insights.enabled' => true]);
+            Insights::recordEvent('signup', 'shop.example.org');
+        }
+        $before = DB::table(EventOutbox::TABLE)->get()->all();
+        $this->assertCount($pending ? 1 : 0, $before);
+
+        DB::enableQueryLog();
+        try {
+            $migrator->rollback([database_path('migrations')], ['step' => 1]);
+            $this->fail('The event migration must refuse an automatic rollback.');
+        } catch (LogicException $error) {
+            $this->assertStringContainsString(EventOutbox::TABLE, $error->getMessage());
+        } finally {
+            DB::disableQueryLog();
+        }
+
+        // Even a read to decide whether to drop the table would reintroduce a race.
+        $this->assertStringNotContainsString(EventOutbox::TABLE, implode(' ', array_column(DB::getQueryLog(), 'query')));
+        $this->assertSame($history, $migrator->getRepository()->getRan());
+        $this->assertTrue(Schema::hasTable(EventOutbox::TABLE));
+        $this->assertEquals($before, DB::table(EventOutbox::TABLE)->get()->all());
+    }
+
+    public function test_event_install_validates_existing_tables_before_publishing_any_migration(): void
+    {
+        Schema::create(EventOutbox::TABLE, fn ($table) => $table->id());
+        $this->artisan('insights:install --project=example-shop --events')->assertFailed();
+        $this->assertSame([], glob($this->directory.'/migrations/*.php'));
     }
 
     public function test_interactive_install_publishes_once_without_enabling_or_migrating(): void

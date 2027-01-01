@@ -10,11 +10,14 @@ use Amyla\Insights\Http\Middleware\TrackPageview;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Http\Client\Request;
+use Illuminate\Http\Middleware\TrustProxies;
+use Illuminate\Http\Request as IncomingRequest;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\DatabaseTestCase;
 
 final class IndividualEventsTest extends DatabaseTestCase
@@ -97,6 +100,71 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertArrayNotHasKey('campaign', $this->events()[0]);
     }
 
+    public static function visitorAddresses(): iterable
+    {
+        $proxy = '10.1.1.1';
+        $ipv4 = '8.8.8.8';
+        $ipv6 = '2606:4700:4700::1111';
+        $forwarded = ['X-Forwarded-For' => $ipv4];
+
+        yield 'direct' => [$ipv4, [], $ipv4];
+        yield 'trusted IPv4' => [$proxy, $forwarded, $ipv4];
+        yield 'trusted IPv6' => [$proxy, ['X-Forwarded-For' => $ipv6], $ipv6];
+        yield 'matching headers' => [$proxy, $forwarded + [
+            'CF-Connecting-IP' => $ipv4, 'True-Client-IP' => $ipv4, 'X-Real-IP' => $ipv4,
+        ], $ipv4];
+        yield 'untrusted proxy' => ['9.9.9.9', $forwarded, null];
+        yield 'missing forwarding header' => [$proxy, [], null];
+        yield 'Forwarded only' => [$proxy, ['Forwarded' => 'for='.$ipv4], null];
+        yield 'duplicate headers' => [$proxy, ['X-Forwarded-For' => [$ipv4, $ipv4]], null];
+        yield 'multiple addresses' => [$proxy, ['X-Forwarded-For' => $ipv4.', 9.9.9.9'], null];
+        foreach (['CF-Connecting-IP', 'True-Client-IP', 'X-Real-IP'] as $name) {
+            yield 'conflicting '.$name => [$proxy, $forwarded + [$name => '9.9.9.9'], null];
+        }
+        yield 'conflicting Forwarded' => [$proxy, $forwarded + ['Forwarded' => 'for=9.9.9.9'], null];
+        yield 'untrusted identity header' => [$ipv4, ['X-Real-IP' => $ipv4], null];
+        yield 'private address' => [$proxy, ['X-Forwarded-For' => '10.1.2.3'], null];
+        yield 'IPv6 loopback' => [$proxy, ['X-Forwarded-For' => '::1'], null];
+        yield 'invalid peer' => ['invalid', [], null];
+    }
+
+    #[DataProvider('visitorAddresses')]
+    public function test_proxy_metadata_only_affects_the_visitor_key(string $peer, array $headers, ?string $client): void
+    {
+        $this->freezeTime();
+        Route::get('/visit', static function () {
+            Insights::event('confirmed');
+
+            return 'OK';
+        })->middleware([TrustProxies::class, TrackPageview::class]);
+
+        $proxies = IncomingRequest::getTrustedProxies();
+        $trustedHeaders = IncomingRequest::getTrustedHeaderSet();
+        try {
+            TrustProxies::at(['10.1.1.1']);
+            TrustProxies::withHeaders(IncomingRequest::HEADER_X_FORWARDED_FOR);
+            $this->withServerVariables(['REMOTE_ADDR' => $peer])->get('https://example.org/visit', $headers)->assertOk();
+            $events = $this->events();
+            $this->assertSame(['pageview', 'event'], array_column($events, 'type'));
+            $this->assertSame('confirmed', $events[1]['name']);
+            $this->assertSame($events[0]['visitor'], $events[1]['visitor']);
+
+            if ($client === null) {
+                $this->assertNull($events[0]['visitor']);
+
+                return;
+            }
+
+            // A trusted proxy must yield the same key as the client connecting directly.
+            $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $events[0]['visitor']);
+            $this->withServerVariables(['REMOTE_ADDR' => $client])->get('https://example.org/article/test')->assertOk();
+            $this->assertSame($this->events()[2]['visitor'], $events[0]['visitor']);
+        } finally {
+            TrustProxies::flushState();
+            IncomingRequest::setTrustedProxies($proxies, $trustedHeaders);
+        }
+    }
+
     public function test_only_distinct_acknowledged_ids_from_the_leased_batch_are_removed(): void
     {
         Insights::recordEvent('order.paid', 'example.org');
@@ -157,8 +225,6 @@ final class IndividualEventsTest extends DatabaseTestCase
         config(['insights.send_enabled' => false]);
         $this->artisan('insights:send')->assertSuccessful();
         $this->assertSame(['before'], array_column($this->events(), 'name'));
-        $this->expectException(\LogicException::class);
-        (require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php')->down();
     }
 
     public function test_a_late_acknowledgement_cannot_clear_a_new_lease(): void
