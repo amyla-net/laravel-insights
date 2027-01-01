@@ -4,7 +4,7 @@
 
 - Support Laravel 13 from 13.25 alongside Laravel 12 from 12.66. Test both with PHP 8.4 and 8.5.
 - Guide migration publication with `insights:install` and verify local settings with `insights:doctor`. The explicit `--connect` option verifies project and site access without sending counters.
-- Add an optional 15-minute production schedule with per-site offsets, optional delayed jobs and minute retries respecting Retry-After. Existing manual schedules and disabled defaults are preserved.
+- Add optional background delivery on a stable second per site every 15 minutes, with minute retries that respect `Retry-After`. The scheduler requires no queue worker. Manual sends remain immediate and scheduling stays off by default.
 - Add opt-in v4 event delivery with distinct IDs, UTC timestamps, a durable outbox and explicit per-event acknowledgements. Existing configurations retain their daily report format.
 
 ## 0.3.0 - 2026-12-29

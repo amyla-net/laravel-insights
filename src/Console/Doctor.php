@@ -6,7 +6,6 @@ namespace Amyla\Insights\Console;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\Delivery;
-use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -75,15 +74,9 @@ final class Doctor extends Command
             config('insights.schedule') !== true => 'off',
             ! app()->isProduction() => 'production only',
             ! Insights::enabled() || config('insights.send_enabled') !== true => 'daily cleanup only',
-            config('insights.queue') === true => 'per site every 15 minutes via queue, retries every minute',
-            default => 'per site every 15 minutes, retries every minute',
+            default => 'per site every 15 minutes in the background, retries every minute',
         });
         $this->line('Check php artisan schedule:list and verify TrackPageview on public routes.');
-        if (config('insights.schedule') === true && config('insights.queue') === true && ! DeliverySchedule::queueReady()) {
-            $this->error('Configure an asynchronous queue or disable AMYLA_INSIGHTS_QUEUE.');
-
-            return self::FAILURE;
-        }
         if (! $this->option('connect')) {
             if ($this->option('site') !== null) {
                 $this->error('Use --site with --connect.');

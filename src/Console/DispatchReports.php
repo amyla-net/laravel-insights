@@ -6,14 +6,15 @@ namespace Amyla\Insights\Console;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\DeliveryAttempt;
 use Amyla\Insights\DeliveryBatch;
 use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
-use Amyla\Insights\SendSiteReports;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Sleep;
 
 /** @internal */
 final class DispatchReports extends Command
@@ -22,60 +23,41 @@ final class DispatchReports extends Command
 
     protected $description = 'Process one managed Insights delivery slot';
 
+    private function enabled(): bool
+    {
+        return config('insights.schedule') === true && Insights::enabled() && config('insights.send_enabled') === true;
+    }
+
     public function handle(DailyReports $reports, Transport $transport): int
     {
-        if (config('insights.schedule') !== true || ! Insights::enabled() || config('insights.send_enabled') !== true) {
+        if (! $this->enabled()) {
             return self::SUCCESS;
         }
 
+        $minute = Date::now('UTC')->startOfMinute();
+        $project = Contract::project();
+        $environment = app()->environment();
+        $version = Contract::version();
+        $outbox = $version === 4 ? app(EventOutbox::class) : $reports;
         $slot = $this->argument('slot');
-        $outbox = Contract::version() === 4 ? app(EventOutbox::class) : $reports;
         $retry = $slot === 'retry';
-        // Share the 20-request project budget between normal delivery and recovery.
-        $limit = $retry ? 4 : 16;
         if ($retry) {
-            $sites = $outbox->retrySites($limit);
-            if ($sites === []) {
-                return self::SUCCESS;
-            }
+            $sites = $outbox->retrySites(DeliverySchedule::RETRY_LIMIT);
         } else {
-            $sites = DeliverySchedule::slots()[$slot] ?? [];
-            if ($sites === []) {
+            $configured = DeliverySchedule::slots()[$slot] ?? [];
+            if ($configured === []) {
                 return self::INVALID;
             }
-        }
-
-        if (! $retry && app()->isProduction()) {
-            $reports->prune();
-        }
-        $minute = Date::now('UTC')->startOfMinute();
-        if (! $retry) {
-            $sites = $outbox->pendingSites($sites);
-            // Rotate crowded slots so the same domains cannot monopolize backlog capacity.
-            if (count($sites) > 8) {
-                $start = intdiv($minute->timestamp, 900) % count($sites);
-                $sites = array_slice([...$sites, ...$sites], $start, min(12, count($sites)));
+            if ((int) $slot !== $minute->minute % 15) {
+                // A background process that missed its minute must not replay old work in a new slot.
+                return self::SUCCESS;
             }
-            $limit = min($limit, 2 * count($sites));
-        }
-        if (config('insights.queue') === true) {
-            if (! DeliverySchedule::queueReady()) {
-                $this->error('Configure an asynchronous queue or disable AMYLA_INSIGHTS_QUEUE.');
-
-                return self::FAILURE;
+            if (app()->isProduction()) {
+                $reports->prune();
             }
-            foreach ($sites as $index => $site) {
-                // Leave room for every busy site before allocating a second request for backlog.
-                $size = ! $retry && $index < $limit - count($sites) ? 2 : 1;
-                $start = $minute->copy()->addSeconds(DeliverySchedule::offset(Contract::project(), $site) % 60);
-                $job = new SendSiteReports(app()->environment(), Contract::project(), $site, $size, $retry, $start->timestamp);
-                dispatch($job->delay($start));
-            }
-
-            return self::SUCCESS;
+            $sites = $outbox->pendingSites($configured);
         }
-
-        if ($sites === []) {
+        if ($sites === [] || DeliveryAttempt::paused()) {
             return self::SUCCESS;
         }
         if (! $transport->ready()) {
@@ -83,9 +65,35 @@ final class DispatchReports extends Command
 
             return self::FAILURE;
         }
-        $batch = new DeliveryBatch($reports, $transport);
 
-        return $batch->send($limit, $sites, retriesOnly: $retry, output: $this->line(...))
-            ? self::SUCCESS : self::FAILURE;
+        $batch = new DeliveryBatch($reports, $transport);
+        $status = self::SUCCESS;
+        foreach (DeliverySchedule::plan($project, $sites, $minute->timestamp, $retry) as $delivery) {
+            // Wait only in the background command, without a lease or an open transaction.
+            $at = $delivery['at'];
+            if (Date::now('UTC')->timestamp < $at) {
+                Sleep::until($at);
+            }
+            $now = Date::now('UTC')->timestamp;
+            if ($now < $at || $now >= $at + 60) {
+                continue;
+            }
+            if (! $this->enabled() || $project !== Contract::project() || $environment !== app()->environment()
+                || $version !== Contract::version() || DeliveryAttempt::paused()) {
+                break;
+            }
+            $site = $delivery['site'];
+            if (! in_array($site, Contract::sites(), true)) {
+                continue;
+            }
+            if (! $batch->send($delivery['limit'], [$site], retriesOnly: $retry, output: $this->line(...))) {
+                $status = self::FAILURE;
+                if (DeliveryAttempt::paused()) {
+                    break;
+                }
+            }
+        }
+
+        return $status;
     }
 }

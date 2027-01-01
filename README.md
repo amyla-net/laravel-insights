@@ -34,7 +34,7 @@ The [v4 pilot](docs/operations.md#individual-events) records each eligible pagev
 | `true` | `false` | Store daily totals on the application server |
 | `true` | `true` | Store daily totals and allow the CLI to send pending reports |
 
-For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It staggers delivery per site every 15 minutes and checks failed deliveries every minute when both switches are enabled. Delayed queue jobs are optional. Remove any previous manual schedule first. Each revision replaces the previous snapshot, and an unchanged day requires no request.
+For [automatic delivery](docs/operations.md#scheduling-and-hibernation), remove any manual Insights schedule and set `AMYLA_INSIGHTS_SCHEDULE=true` in production. Run the Laravel scheduler once a minute and allow background commands. With capture and delivery enabled, each site gets a fixed target second every 15 minutes. A separate task checks for failed deliveries every minute. No queue worker is required.
 
 Pausing collection or delivery leaves existing totals and pending revisions in place. Keep [scheduled cleanup](docs/operations.md#scheduling-and-hibernation) running to enforce the 180-day retention window. Local and test environments only deliver to loopback.
 

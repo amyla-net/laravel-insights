@@ -5,10 +5,16 @@ declare(strict_types=1);
 namespace Amyla\Insights;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\Log;
 
 /** @internal */
 final class DeliverySchedule
 {
+    // Reserve four of the project's 20 requests per minute for failed deliveries.
+    public const RETRY_LIMIT = 4;
+
+    private const REGULAR_LIMIT = 20 - self::RETRY_LIMIT;
+
     public static function offset(string $project, string $site): int
     {
         // Keep assignments stable when other sites join or leave the project.
@@ -32,30 +38,30 @@ final class DeliverySchedule
         return $slots;
     }
 
-    public static function queueReady(): bool
+    /**
+     * @param  list<string>  $sites  Sites with due work, oldest first.
+     * @return list<array{site: string, at: int, limit: int}>
+     */
+    public static function plan(string $project, array $sites, int $minuteStart, bool $retry): array
     {
-        return self::supportsDelay(config('queue.default'), config('queue.connections', []));
-    }
-
-    private static function supportsDelay(mixed $name, array $connections): bool
-    {
-        if (! is_string($name) || ! isset($connections[$name])) {
-            return false;
-        }
-        $connection = $connections[$name];
-        unset($connections[$name]);
-        $driver = $connection['driver'] ?? null;
-        if ($driver === 'failover') {
-            $targets = $connection['connections'] ?? [];
-
-            return is_array($targets) && $targets !== []
-                && array_all($targets, fn ($target) => self::supportsDelay($target, $connections));
-        }
-        if ($driver === 'sqs' && str_ends_with($connection['queue'] ?? '', '.fifo')) {
-            return false;
+        // Rotate before sorting by time so early seconds cannot monopolize a crowded slot.
+        if (! $retry && count($sites) * 2 > self::REGULAR_LIMIT) {
+            $start = intdiv($minuteStart, 900) % count($sites);
+            $sites = array_slice([...$sites, ...$sites], $start, min(12, count($sites)));
         }
 
-        return is_string($driver) && ! in_array($driver, ['', 'sync', 'null', 'background', 'deferred'], true);
+        // Reserve one request per site, then spend any spare capacity on backlog.
+        $plan = [];
+        foreach ($sites as $index => $site) {
+            $plan[] = [
+                'site' => $site,
+                'at' => $minuteStart + self::offset($project, $site) % 60,
+                'limit' => ! $retry && $index < self::REGULAR_LIMIT - count($sites) ? 2 : 1,
+            ];
+        }
+        usort($plan, static fn ($a, $b) => $a['at'] <=> $b['at']);
+
+        return $plan;
     }
 
     public static function register(Schedule $schedule): void
@@ -72,14 +78,16 @@ final class DeliverySchedule
             return;
         }
 
+        // The parent scheduler returns before a background command reports its exit code.
+        $warn = static fn () => Log::warning('Amyla Insights delivery deferred or blocked. Check insights:status.');
         foreach (array_keys($slots) as $minute) {
             $minutes = implode(',', range($minute, 59, 15));
             $schedule->command('insights:dispatch '.$minute)
                 ->cron($minutes.' * * * *')->timezone('UTC')
-                ->onOneServer()->withoutOverlapping(15);
+                ->onOneServer()->withoutOverlapping(15)->runInBackground()->onFailure($warn);
         }
 
         $schedule->command('insights:dispatch retry')->everyMinute()->timezone('UTC')
-            ->onOneServer()->withoutOverlapping(5);
+            ->onOneServer()->withoutOverlapping(5)->runInBackground()->onFailure($warn);
     }
 }

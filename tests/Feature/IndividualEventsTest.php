@@ -9,7 +9,6 @@ use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Http\Middleware\TrackPageview;
 use Amyla\Insights\Insights;
-use Amyla\Insights\SendSiteReports;
 use Amyla\Insights\Transport;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Middleware\TrustProxies;
@@ -18,6 +17,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\DatabaseTestCase;
@@ -243,7 +243,8 @@ final class IndividualEventsTest extends DatabaseTestCase
 
     public function test_project_pause_covers_new_sites_and_retry_only_sends_failed_ids(): void
     {
-        $this->freezeSecond();
+        Sleep::fake(syncWithCarbon: true);
+        $this->travelTo('2026-12-29 10:01:00 UTC');
         config(['insights.schedule' => true]);
         Insights::recordEvent('first', 'example.org');
         $id = $this->events()[0]['id'];
@@ -262,19 +263,61 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertSame(['new'], array_column($this->events(), 'name'));
     }
 
-    public function test_delayed_workers_recheck_scope_and_load_only_the_requested_site(): void
+    public function test_scheduled_events_are_claimed_only_after_the_wait_and_only_for_the_due_site(): void
     {
-        config(['insights.schedule' => true, 'insights.queue' => true]);
-        $job = new SendSiteReports('testing', 'example-site', 'example.org', 2, false, now()->timestamp);
-        Insights::recordEvent('signup', 'example.org');
+        config(['insights.schedule' => true]);
+        Sleep::fake(syncWithCarbon: true);
+        $this->travelTo('2026-12-29 10:01:00 UTC');
         Insights::recordEvent('second', 'example.com');
+        Insights::recordEvent('signup', 'example.org');
+        Sleep::whenFakingSleep(function () {
+            $this->assertSame(0, DB::transactionLevel());
+            $this->assertSame(0, DB::table(EventOutbox::TABLE)->whereNotNull('lease')->count());
+            $this->get('https://example.org/article/test')->assertOk();
+        });
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
-        config(['insights.send_enabled' => false]);
-        app()->call([$job, 'handle']);
-        Http::assertNothingSent();
-        config(['insights.send_enabled' => true]);
-        app()->call([$job, 'handle']);
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->assertSame('10:01:48', now('UTC')->format('H:i:s'));
         Http::assertSentCount(1);
+        Http::assertSent(fn (Request $request) => $request['site'] === 'example.org'
+            && array_column($request['events'], 'type') === ['event', 'pageview']);
         $this->assertSame(['second'], array_column($this->events(), 'name'));
+    }
+
+    public function test_missed_slots_remain_pending_and_can_be_sent_without_waiting_manually(): void
+    {
+        config(['insights.schedule' => true]);
+        Sleep::fake(syncWithCarbon: true);
+        $this->travelTo('2026-12-29 10:02:00 UTC');
+        Insights::recordEvent('signup', 'example.org');
+        $id = $this->events()[0]['id'];
+        Http::fake(fn () => Http::response(['acknowledged' => [$id]]));
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        Sleep::assertNeverSlept();
+        $this->travelTo('2026-12-29 10:16:00 UTC');
+        Sleep::whenFakingSleep(fn () => $this->travel(60)->seconds());
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        Http::assertNothingSent();
+        $this->assertDatabaseHas(EventOutbox::TABLE, ['event_id' => $id, 'lease' => null, 'failures' => 0]);
+
+        $this->artisan('insights:send')->assertSuccessful();
+        Sleep::assertSleptTimes(1);
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount(EventOutbox::TABLE, 0);
+    }
+
+    public function test_a_project_pause_stops_other_sites_in_the_same_minute_without_leasing_them(): void
+    {
+        config(['insights.schedule' => true, 'insights.sites' => ['site-02.example.org', 'example.org']]);
+        Sleep::fake(syncWithCarbon: true);
+        $this->travelTo('2026-12-29 10:01:00 UTC');
+        Insights::recordEvent('signup', 'site-02.example.org');
+        Insights::recordEvent('signup', 'example.org');
+        Http::fakeSequence()->push([], 429, ['Retry-After' => '600']);
+        $this->artisan('insights:dispatch 1')->assertFailed();
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas(EventOutbox::TABLE, ['site' => 'site-02.example.org', 'failures' => 1]);
+        $this->assertDatabaseHas(EventOutbox::TABLE, ['site' => 'example.org', 'lease' => null, 'failures' => 0]);
+        Sleep::assertSleptTimes(1);
     }
 }
