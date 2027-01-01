@@ -43,7 +43,7 @@ final class DeliverySchedule
         if ($available === []) {
             return [];
         }
-        $now = Date::now('UTC')->timestamp;
+        $now = Date::now('UTC')->getTimestamp();
         $pause = DeliveryAttempt::pausedUntil();
         $plan = [];
         foreach ($available as $site => $due) {

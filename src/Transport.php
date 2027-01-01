@@ -99,7 +99,7 @@ final class Transport
         $date = DateTimeImmutable::createFromFormat(DATE_RFC7231, $header, new DateTimeZone('UTC'));
 
         return $date && $date->format(DATE_RFC7231) === $header
-            ? max(0, $date->getTimestamp() - Date::now('UTC')->timestamp)
+            ? max(0, $date->getTimestamp() - Date::now('UTC')->getTimestamp())
             : null;
     }
 
@@ -171,7 +171,7 @@ final class Transport
                 return new DeliveryAttempt((array) $reply === ['heartbeat' => true] ? Delivery::Accepted : Delivery::Retry);
             }
             $ack = $reply->acknowledged ?? null;
-            if (! is_array($ack) || count((array) $reply) !== 1) {
+            if (! is_array($ack) || ! array_is_list($ack) || count((array) $reply) !== 1) {
                 return new DeliveryAttempt(Delivery::Retry);
             }
             foreach ($ack as $id) {

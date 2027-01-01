@@ -10,6 +10,7 @@ use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Foundation\Http\Events\RequestHandled;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -18,7 +19,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\DatabaseTestCase;
 use Tests\Fixtures\ContactFormRequest;
 
-/** @phpstan-import-type Totals from \Amyla\Insights\DailyReports */
+/** @phpstan-import-type LegacyTotals from \Amyla\Insights\DailyReports */
 final class MiddlewareTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -32,7 +33,7 @@ final class MiddlewareTest extends DatabaseTestCase
             ->middleware(TrackPageview::class)->name('home');
     }
 
-    /** @return Totals */
+    /** @return LegacyTotals */
     private function totals(string $site, int $revision): array
     {
         $row = DB::table('amyla_insights_days')->where('site', $site)->sole();
@@ -41,16 +42,19 @@ final class MiddlewareTest extends DatabaseTestCase
         $this->assertSame($revision, $row->revision);
         $this->assertSame(0, $row->acknowledged);
 
-        return json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR);
+        $totals = json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertIsInt($totals['contacts'] ?? null);
+
+        return $totals;
     }
 
     public function test_duplicate_registration_counts_once_at_termination_without_transmitting_a_hit(): void
     {
         // Both the global and route middleware pipelines terminate on this request.
-        $this->app->make(Kernel::class)->pushMiddleware(TrackPageview::class);
+        app(Kernel::class)->pushMiddleware(TrackPageview::class);
         config(['insights.send_enabled' => true, 'insights.token' => 'web_'.str_repeat('a', 64)]);
         $beforeTermination = null;
-        $this->app['events']->listen(RequestHandled::class, function () use (&$beforeTermination) {
+        Event::listen(RequestHandled::class, function () use (&$beforeTermination) {
             $beforeTermination = DB::table('amyla_insights_days')->count();
         });
 
@@ -162,7 +166,7 @@ final class MiddlewareTest extends DatabaseTestCase
         Schema::drop('amyla_insights_days');
         $log = Log::spy();
         $terminated = false;
-        $this->app->terminating(static function () use (&$terminated) {
+        app()->terminating(static function () use (&$terminated) {
             $terminated = true;
         });
 
@@ -178,7 +182,7 @@ final class MiddlewareTest extends DatabaseTestCase
         config(['insights.enabled' => false]);
         $this->get('https://example.org/')->assertOk();
         config(['insights.enabled' => true, 'insights.send_enabled' => true]);
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         $this->get('https://example.org/')->assertOk();
 
         $this->assertDatabaseEmpty('amyla_insights_days');

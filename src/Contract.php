@@ -6,6 +6,7 @@ namespace Amyla\Insights;
 
 use Illuminate\Support\Facades\Date;
 
+/** @phpstan-import-type Payload from DailyReports */
 final class Contract
 {
     public const DIMENSIONS = ['pages', 'referrers', 'countries', 'devices', 'browsers'];
@@ -63,7 +64,10 @@ final class Contract
         if (self::version() >= 2 && config('insights.sites') === null) {
             $url = config('app.url');
             $host = is_string($url) ? parse_url($url, PHP_URL_HOST) : null;
-            $site = is_string($host) ? preg_replace('/^www\./', '', strtolower($host)) : '';
+            $site = is_string($host) ? strtolower($host) : '';
+            if (str_starts_with($site, 'www.')) {
+                $site = substr($site, 4);
+            }
 
             return strlen($site) <= 64 && self::domain($site) ? [$site] : [];
         }
@@ -164,7 +168,11 @@ final class Contract
         return is_int($value) && $value >= 0 && $value <= 4_294_967_295;
     }
 
-    /** @param  array<string,mixed>  $data */
+    /**
+     * @param  array<array-key, mixed>  $data
+     *
+     * @phpstan-assert-if-true =Payload $data
+     */
     public static function valid(array $data): bool
     {
         $version = self::version();

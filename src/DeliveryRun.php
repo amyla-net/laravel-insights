@@ -69,7 +69,7 @@ final class DeliveryRun
     public function reserveHeartbeat(string $site): bool
     {
         if (config('insights.schedule') !== true || ! isset($this->schedule[$site]) || isset($this->runs[$site])
-            || self::heartbeatAt($site, $this->schedule[$site]) > Date::now('UTC')->timestamp) {
+            || self::heartbeatAt($site, $this->schedule[$site]) > Date::now('UTC')->getTimestamp()) {
             return false;
         }
         try {
@@ -139,7 +139,7 @@ final class DeliveryRun
         try {
             if ($attempt->result === Delivery::Accepted) {
                 // Use the assigned second so HTTP latency cannot skip the sixth-hour slot.
-                $at = $this->schedule[$site] ?? Date::now('UTC')->timestamp;
+                $at = $this->schedule[$site] ?? Date::now('UTC')->getTimestamp();
                 Cache::put($key.':due', $at + self::QUIET_SECONDS, 7 * 86400);
             }
             Cache::put($key.':previous', [

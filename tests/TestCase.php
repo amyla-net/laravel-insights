@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Tests;
 
 use Amyla\Insights\InsightsServiceProvider;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\File;
+use Illuminate\Testing\PendingCommand;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Tests\Fixtures\CountryDatabase;
 
-/** @phpstan-import-type Payload from \Amyla\Insights\DailyReports */
+/** @phpstan-import-type LegacyPayload from \Amyla\Insights\DailyReports */
 abstract class TestCase extends Orchestra
 {
     protected function getPackageProviders($app): array
@@ -44,6 +47,21 @@ abstract class TestCase extends Orchestra
         ]);
     }
 
+    protected function pendingCommand(string $command): PendingCommand
+    {
+        $pending = $this->artisan($command);
+        $this->assertInstanceOf(PendingCommand::class, $pending);
+
+        return $pending;
+    }
+
+    /** @return int-mask-of<Request::HEADER_*> */
+    protected function trustedHeaderSet(): int
+    {
+        // Symfony initially uses -1 for all headers. Its setter takes only defined bits.
+        return Request::getTrustedHeaderSet() & (Request::HEADER_FORWARDED | Request::HEADER_X_FORWARDED_TRAEFIK);
+    }
+
     protected function useCountryDatabase(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'insights-country-');
@@ -55,10 +73,10 @@ abstract class TestCase extends Orchestra
         config(['insights.country_database' => $path]);
     }
 
-    /** @return Payload */
+    /** @return LegacyPayload */
     protected function sample(): array
     {
-        $data = json_decode(file_get_contents(__DIR__.'/Fixtures/daily.json'), true, flags: JSON_THROW_ON_ERROR);
+        $data = json_decode(File::get(__DIR__.'/Fixtures/daily.json'), true, flags: JSON_THROW_ON_ERROR);
         $data['date'] = Date::today('UTC')->toDateString();
 
         return $data;

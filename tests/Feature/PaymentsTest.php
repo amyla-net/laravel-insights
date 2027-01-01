@@ -14,7 +14,6 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Tests\DatabaseTestCase;
 
-/** @phpstan-import-type Event from TrackingEvent */
 final class PaymentsTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -30,13 +29,6 @@ final class PaymentsTest extends DatabaseTestCase
         ]);
     }
 
-    /** @return list<Event> */
-    private function events(): array
-    {
-        return DB::table(EventOutbox::TABLE)->orderBy('id')->pluck('payload')
-            ->map(fn ($data) => json_decode($data, true, flags: JSON_THROW_ON_ERROR))->all();
-    }
-
     public function test_one_cent_and_each_partial_refund_have_their_own_identity_and_time(): void
     {
         $at = new DateTimeImmutable('2027-01-02T00:01:02.345678+02:00');
@@ -44,13 +36,13 @@ final class PaymentsTest extends DatabaseTestCase
         $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', 'example.org'));
         $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', 'example.org'));
         Insights::recordEvent('order.paid', 'example.org');
-        $events = $this->events();
+        $events = $this->storedEvents();
         $this->assertSame(['payment', 'payment', 'payment', 'event'], array_column($events, 'type'));
         $this->assertSame([1, 23, 23], array_column($events, 'amount_minor'));
         $this->assertCount(4, array_unique(array_column($events, 'id')));
         $this->assertNull($events[0]['visitor']);
         $this->assertSame('2027-01-01T22:01:02.345678Z', $events[0]['at']);
-        $this->assertSame('EUR', $events[0]['currency']);
+        $this->assertSame(['EUR', 'EUR', 'EUR'], array_column($events, 'currency'));
         $this->assertFalse(TrackingEvent::valid($events[0] + ['order_id' => 'private']));
         $this->assertDatabaseCount('amyla_insights_days', 0);
     }
@@ -58,12 +50,12 @@ final class PaymentsTest extends DatabaseTestCase
     public function test_unconfirmed_delivery_reuses_the_original_id_even_when_new_capture_is_paused_for_the_site(): void
     {
         $this->assertTrue(Insights::revenue('order.refunded', 100, 'EUR', 'example.org'));
-        $event = $this->events()[0];
+        $event = $this->storedEvents()[0];
         Http::fakeSequence()->pushStatus(503)->push(['acknowledged' => [$event['id']]]);
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->travel(2)->minutes();
         config(['insights.commerce_since' => []]);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
         foreach (Http::recorded() as [$request]) {
             $this->assertSame([$event], $request['events']);
@@ -108,7 +100,7 @@ final class PaymentsTest extends DatabaseTestCase
         $this->get('https://example.org/payment', ['DNT' => '1'])->assertSee('no');
         $this->get('https://example.com/payment')->assertSee('no');
         $this->withServerVariables(['REMOTE_ADDR' => '8.8.8.8'])->get('https://example.org/payment')->assertSee('yes');
-        $events = $this->events();
+        $events = $this->storedEvents();
         $this->assertSame(['pageview', 'event', 'payment', 'pageview', 'event'], array_column($events, 'type'));
         $this->assertNotNull($events[2]['visitor']);
         $this->assertSame($events[2]['visitor'], $events[3]['visitor']);

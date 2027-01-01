@@ -26,13 +26,13 @@ final class DoctorTest extends DatabaseTestCase
     public function test_probe_requires_explicit_opt_in_and_selects_only_a_configured_site(): void
     {
         Http::fake(fn () => Http::response(['site' => 'example.com', 'project' => 'example-site', 'status' => 'connected']));
-        $this->artisan('insights:doctor')->assertSuccessful();
-        $this->artisan('insights:doctor --connect')->assertExitCode(2);
-        $this->artisan('insights:doctor --connect --site=other.test')->assertExitCode(2);
-        $this->artisan('insights:doctor --site=example.com')->assertExitCode(2);
+        $this->pendingCommand('insights:doctor')->assertSuccessful();
+        $this->pendingCommand('insights:doctor --connect')->assertExitCode(2);
+        $this->pendingCommand('insights:doctor --connect --site=other.test')->assertExitCode(2);
+        $this->pendingCommand('insights:doctor --site=example.com')->assertExitCode(2);
         Http::assertNothingSent();
 
-        $this->artisan('insights:doctor --connect --site=example.com')
+        $this->pendingCommand('insights:doctor --connect --site=example.com')
             ->expectsOutput('Connected to project example-site for example.com. No counters sent.')
             ->doesntExpectOutputToContain(config('insights.token'))->assertSuccessful();
         Http::assertSentCount(1);
@@ -54,7 +54,7 @@ final class DoctorTest extends DatabaseTestCase
             ->push([...$connected, 'project' => 'other'])
             ->push([...$connected, 'site' => 'other.test'])
             ->push([...$connected, 'extra' => 'private-debug-text'])
-            ->push(json_encode($connected))
+            ->push(json_encode($connected, JSON_THROW_ON_ERROR))
             ->push($connected, 302)
             ->push($connected, 401)
             ->push($connected, 429)
@@ -62,9 +62,9 @@ final class DoctorTest extends DatabaseTestCase
             ->push($connected);
 
         for ($i = 0; $i < 9; $i++) {
-            $this->artisan('insights:doctor --connect')->doesntExpectOutputToContain('private-debug-text')->assertFailed();
+            $this->pendingCommand('insights:doctor --connect')->doesntExpectOutputToContain('private-debug-text')->assertFailed();
         }
-        $this->artisan('insights:doctor --connect')->assertSuccessful();
+        $this->pendingCommand('insights:doctor --connect')->assertSuccessful();
         Http::assertSentCount(10);
         $this->assertEquals($before, DB::table('amyla_insights_days')->sole());
     }
@@ -83,7 +83,7 @@ final class DoctorTest extends DatabaseTestCase
         ] as $key => $value) {
             $original = config($key);
             config([$key => $value]);
-            $this->artisan('insights:doctor --connect --site=example.org')->assertFailed();
+            $this->pendingCommand('insights:doctor --connect --site=example.org')->assertFailed();
             config([$key => $original]);
         }
         Http::assertNothingSent();

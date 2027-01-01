@@ -67,7 +67,7 @@ final class TransportTest extends TestCase
         }
 
         $this->assertSame(Delivery::Accepted, $this->transport->send($day));
-        $body = json_decode(Http::recorded()->first()[0]->body(), false, flags: JSON_THROW_ON_ERROR);
+        $body = json_decode(Http::recorded()->sole()[0]->body(), false, flags: JSON_THROW_ON_ERROR);
         foreach ($dimensions as $dimension) {
             $this->assertIsObject($body->$dimension);
             $this->assertSame([], (array) $body->$dimension);
@@ -146,7 +146,7 @@ final class TransportTest extends TestCase
 
         config(['insights.origin' => 'https://127.0.0.1']);
         $this->assertTrue($this->transport->ready());
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         $this->assertFalse($this->transport->ready());
         $this->assertSame(Delivery::Unavailable, $this->transport->send($this->sample()));
         Http::assertNothingSent();

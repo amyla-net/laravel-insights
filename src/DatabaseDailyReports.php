@@ -56,7 +56,7 @@ final class DatabaseDailyReports implements DailyReports
     }
 
     /**
-     * @param  Totals  $totals
+     * @param  array<array-key, mixed>  $totals
      * @return Payload|array{} Empty if stored fields cannot be included in the report.
      */
     private function payload(string $site, string $day, int $revision, array $totals): array
@@ -65,17 +65,19 @@ final class DatabaseDailyReports implements DailyReports
             return [];
         }
 
-        return [
+        $payload = [
             'schema_version' => Contract::version(),
             'revision' => $revision,
             'site' => $site,
             'date' => $day,
         ] + $totals;
+
+        return Contract::valid($payload) ? $payload : [];
     }
 
     /**
      * @param  Totals  $totals
-     * @param  array<value-of<Contract::DIMENSIONS>, string>|null  $dimensions
+     * @param  array<string, string>|null  $dimensions
      * @param  list<string>  $events
      * @return Totals
      */
@@ -84,14 +86,19 @@ final class DatabaseDailyReports implements DailyReports
         if ($dimensions !== null) {
             $totals['views']++;
             foreach ($dimensions as $key => $bucket) {
+                if (! in_array($key, Contract::DIMENSIONS, true)) {
+                    throw new InvalidArgumentException('Unknown breakdown.');
+                }
                 $totals[$key][$bucket] = ($totals[$key][$bucket] ?? 0) + 1;
             }
-        } elseif (Contract::version() === 1) {
+        } elseif (isset($totals['contacts'])) {
             $totals['contacts']++;
         }
 
-        foreach ($events as $name) {
-            $totals['events'][$name] = ($totals['events'][$name] ?? 0) + 1;
+        if (isset($totals['events'])) {
+            foreach ($events as $name) {
+                $totals['events'][$name] = ($totals['events'][$name] ?? 0) + 1;
+            }
         }
 
         return $totals;
@@ -102,15 +109,12 @@ final class DatabaseDailyReports implements DailyReports
         if (! Insights::enabled()) {
             return;
         }
-        if ($dimensions !== null && array_diff_key($dimensions, array_flip(Contract::DIMENSIONS))) {
-            throw new InvalidArgumentException('Unknown breakdown.');
-        }
         if ((Contract::version() === 1 && $events !== [])
             || (Contract::version() === 2 && $events === [] && $dimensions === null)) {
             throw new InvalidArgumentException('Invalid action.');
         }
         $first = $this->increment($this->blank(), $dimensions, $events);
-        if (! Contract::valid($this->payload($site, $day, 1, $first))) {
+        if ($this->payload($site, $day, 1, $first) === []) {
             throw new InvalidArgumentException('Invalid counter.');
         }
 
@@ -130,7 +134,7 @@ final class DatabaseDailyReports implements DailyReports
 
             $totals = $this->increment(json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR), $dimensions, $events);
             $revision = $row->revision + 1;
-            if (! Contract::valid($this->payload($site, $day, $revision, $totals))) {
+            if ($this->payload($site, $day, $revision, $totals) === []) {
                 throw new LogicException('Invalid daily totals.');
             }
             $query->update(['totals' => json_encode($totals, JSON_THROW_ON_ERROR), 'revision' => $revision]);
@@ -141,7 +145,7 @@ final class DatabaseDailyReports implements DailyReports
     {
         $totals = $this->blank();
 
-        return Insights::enabled() && Contract::valid($this->payload($site, $day, 1, $totals))
+        return Insights::enabled() && $this->payload($site, $day, 1, $totals) !== []
             && $day < Date::today('UTC')->toDateString() && $this->insert($site, $day, $totals);
     }
 
@@ -156,7 +160,7 @@ final class DatabaseDailyReports implements DailyReports
             ->whereBetween('day', [Contract::earliest(), $through->toDateString()])
             ->whereColumn('revision', '>', 'acknowledged')
             ->whereNull('blocked')
-            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
+            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->getTimestamp());
     }
 
     public function pendingSites(array $sites, int $through): array
@@ -203,7 +207,7 @@ final class DatabaseDailyReports implements DailyReports
                     // revision so traffic during a slow earlier request cannot starve a busy site.
                     $claim->where('revision', $candidate->revision);
                 }
-                $updated = $claim->update(['lease' => $lease, 'available_at' => Date::now('UTC')->timestamp + 120]);
+                $updated = $claim->update(['lease' => $lease, 'available_at' => Date::now('UTC')->getTimestamp() + 120]);
 
                 return $updated === 1 ? $this->row($candidate->site, $candidate->day)->firstOrFail() : null;
             }, attempts: 3);
@@ -232,12 +236,12 @@ final class DatabaseDailyReports implements DailyReports
             Delivery::Deferred => ['available_at' => $claim['available_at']],
             Delivery::Accepted, Delivery::Duplicate => [
                 // A busy site goes behind older due rows when its next revision arrives.
-                'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => Date::now('UTC')->timestamp,
+                'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => Date::now('UTC')->getTimestamp(),
             ],
             Delivery::Retry, Delivery::Unavailable => [
                 'failures' => $claim['failures'] + 1,
                 // available_at has second precision. Never round a server minimum down.
-                'available_at' => Date::now('UTC')->ceilSecond()->timestamp + DeliveryAttempt::retryDelay($claim['failures'], $retryAfter),
+                'available_at' => Date::now('UTC')->ceilSecond()->getTimestamp() + DeliveryAttempt::retryDelay($claim['failures'], $retryAfter),
             ],
             Delivery::Conflict, Delivery::Rejected => ['blocked' => $result->value, 'available_at' => 0],
         };
@@ -268,7 +272,7 @@ final class DatabaseDailyReports implements DailyReports
             $state = match (true) {
                 $row->blocked === Delivery::Conflict->value => 'conflict',
                 $row->blocked !== null => 'rejected',
-                $row->available_at <= Date::now('UTC')->timestamp => 'due',
+                $row->available_at <= Date::now('UTC')->getTimestamp() => 'due',
                 $row->lease !== null => 'sending',
                 default => 'backoff',
             };

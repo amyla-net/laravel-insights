@@ -35,11 +35,12 @@ final class EventOutbox
     /** @return array{environment: string, project: string} */
     private function scope(): array
     {
-        if (! Insights::storageAllowed()) {
+        $project = Contract::project();
+        if ($project === null || ! Insights::storageAllowed()) {
             throw new LogicException('Insights storage is disabled.');
         }
 
-        return ['environment' => app()->environment(), 'project' => Contract::project()];
+        return ['environment' => app()->environment(), 'project' => $project];
     }
 
     private function rows(): Builder
@@ -82,7 +83,7 @@ final class EventOutbox
         return $this->rows()->whereIn('site', Contract::sites())
             ->when($sites !== null, fn (Builder $query) => $query->whereIn('site', $sites))
             ->when($completed, fn (Builder $query) => $query->where('day', '<', Date::today('UTC')->toDateString()))
-            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
+            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->getTimestamp());
     }
 
     /**
@@ -122,7 +123,7 @@ final class EventOutbox
         $lease = (string) Str::uuid();
         // Compare availability again under the write lock. Workers never share an active lease.
         $this->due([$site], $completed)->where('lease', $first->lease)->whereIntegerInRaw('id', $ids)->update([
-            'lease' => $lease, 'available_at' => Date::now('UTC')->timestamp + 120,
+            'lease' => $lease, 'available_at' => Date::now('UTC')->getTimestamp() + 120,
         ]);
         $rows = $this->rows()->whereIntegerInRaw('id', $ids)->where('lease', $lease)->orderBy('id')->get();
         if ($rows->isEmpty()) {
@@ -143,10 +144,12 @@ final class EventOutbox
     /** @return Metadata */
     private function metadata(DeliveryRun $run, string $site): array
     {
-        $rows = $this->rows()->where('site', $site);
-        $at = $rows->getGrammar()->wrap('payload->at');
-        $stats = $rows->selectRaw("COUNT(*) AS pending, SUM(CASE WHEN failures > 0 THEN 1 ELSE 0 END) AS retries, MIN($at) AS oldest")->first();
-        $age = Date::now('UTC')->timestamp - (strtotime((string) $stats->oldest) ?: Date::now('UTC')->timestamp);
+        $rows = $this->rows()->where('site', $site)->select(['failures', 'payload->at as occurred_at']);
+        $stats = DB::query()->useWritePdo()->fromSub($rows, 'events')
+            ->selectRaw('COUNT(*) AS pending, SUM(CASE WHEN failures > 0 THEN 1 ELSE 0 END) AS retries, MIN(occurred_at) AS oldest')
+            ->firstOrFail();
+        $oldest = is_string($stats->oldest) ? strtotime($stats->oldest) : false;
+        $age = $oldest === false ? 0 : Date::now('UTC')->getTimestamp() - $oldest;
 
         return $run->meta($site, (int) $stats->pending, (int) $stats->retries, $age);
     }
@@ -188,7 +191,7 @@ final class EventOutbox
             foreach ($rows->split(2) as $half) {
                 (clone $owned)->whereIntegerInRaw('id', $half->pluck('id'))->update([
                     'lease' => (string) Str::uuid(), 'failures' => DB::raw('failures + 1'),
-                    'available_at' => Date::now('UTC')->timestamp,
+                    'available_at' => Date::now('UTC')->getTimestamp(),
                 ]);
             }
         });
@@ -269,7 +272,7 @@ final class EventOutbox
                 }
                 $owned->update([
                     'lease' => $previous, 'failures' => DB::raw('failures + 1'),
-                    'available_at' => Date::now('UTC')->ceilSecond()->timestamp
+                    'available_at' => Date::now('UTC')->ceilSecond()->getTimestamp()
                         + DeliveryAttempt::retryDelay((int) $rows->max('failures'), $attempt->retryAfter),
                 ]);
                 if (! $attempt->split) {

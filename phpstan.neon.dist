@@ -2,7 +2,7 @@ includes:
     - vendor/larastan/larastan/extension.neon
 
 parameters:
-    level: 6
+    level: 8
     configDirectories:
         - config
     # Configuration, the clock and the shared cache can change between calls.
