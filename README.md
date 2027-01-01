@@ -1,24 +1,28 @@
 # Laravel Insights
 
+> **In development.** New releases are paused while Amyla tests the package in its own projects. The API, configuration and report format may change. See the [release criteria](https://github.com/amyla-net/laravel-insights/blob/main/RELEASING.md) and [unreleased changes](CHANGELOG.md#unreleased).
+
 Count HTML navigations and confirmed business events in Laravel 12 and 13. The application stores UTC daily totals locally. An Artisan command delivers revised snapshots to a compatible Amyla Insights receiver. Website requests never contact the receiver.
 
 Collection and delivery start disabled. No project or credential is bundled. The default production destination is `https://insights.amyla.net`. Delivery requires an independently configured matching origin and a credential for your project. You can pin your own receiver instead.
 
-**Upgrading to 0.3** · First switch off collection and delivery in production. The old production switch no longer protects a deployment that has collection enabled. Follow the [upgrade steps](docs/operations.md#upgrading-to-03) before updating.
+**Upgrading from 0.1 or 0.2** · First switch off collection and delivery in production. The old production switch no longer protects a deployment that has collection enabled. Follow the [switch migration](docs/operations.md#upgrading-to-03) before updating, including when moving directly to `dev-main`.
 
-## Install
+## Install for evaluation
 
 This branch supports PHP 8.4 or later within PHP 8, Laravel 12 from 12.66 or Laravel 13 from 13.25, and a transactional database. CI exercises PHP 8.4 and 8.5 with both Laravel versions, SQLite and PostgreSQL.
 
-**Beta branch** · The commands below target the new package version. The published 0.3.0 release supports Laravel 12 only and uses the [manual installation steps](https://github.com/amyla-net/laravel-insights/tree/v0.3.0).
+These instructions use `dev-main` for local tests and Amyla's internal rollout. The last published version, [v0.3.0](https://github.com/amyla-net/laravel-insights/tree/v0.3.0), supports Laravel 12 only and requires manual installation.
 
 ```sh
-composer require amyla/laravel-insights
+composer require amyla/laravel-insights:dev-main
 php artisan insights:install --project=example-shop
 php artisan migrate
 ```
 
 Use the project slug from the dashboard or omit `--project` to enter it interactively. The installer publishes migrations, keeps existing files and prints the next steps. Add `--config` to publish the optional configuration. Review the migrations before running them. The installer leaves environment settings and middleware unchanged. Check [existing installations](docs/operations.md#upgrading-from-03) before upgrading.
+
+Commit the application's `composer.json` and `composer.lock`. Deploy with `composer install` to use the reviewed commit. For each update, run `composer update amyla/laravel-insights` in a separate pull request, review the lockfile diff and test the application. Leave the project's minimum stability at `stable`.
 
 Set `AMYLA_INSIGHTS_PROJECT`, verify the canonical site and refresh cached configuration. Run `php artisan insights:doctor` for local checks. With a configured receiver and credential, explicitly run `php artisan insights:doctor --connect` to verify access before turning on collection. Select a domain with `--site=example.com` for multi-site projects. [Connection checks](docs/operations.md#connection-checks) send no metrics.
 
