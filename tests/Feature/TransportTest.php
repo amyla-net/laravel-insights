@@ -99,11 +99,11 @@ final class TransportTest extends TestCase
     public function test_an_unavailable_cache_cannot_bypass_the_request_budget(): void
     {
         config(['cache.default' => 'missing-store']);
-        Log::spy();
+        $log = Log::spy();
         Http::fake();
         $this->assertSame(Delivery::Deferred, $this->transport->send($this->sample()));
         Http::assertNothingSent();
-        Log::shouldHaveReceived('warning')->once();
+        $log->shouldHaveReceived('warning')->once();
     }
 
     public function test_global_http_headers_and_middleware_stay_with_the_host_application(): void

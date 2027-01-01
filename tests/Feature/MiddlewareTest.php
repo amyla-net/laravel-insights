@@ -157,7 +157,7 @@ final class MiddlewareTest extends DatabaseTestCase
     public function test_missing_storage_preserves_response_and_subsequent_termination_callbacks(): void
     {
         Schema::drop('amyla_insights_days');
-        Log::spy();
+        $log = Log::spy();
         $terminated = false;
         $this->app->terminating(static function () use (&$terminated) {
             $terminated = true;
@@ -166,7 +166,7 @@ final class MiddlewareTest extends DatabaseTestCase
         $this->get('https://example.org/?token=private')->assertOk()->assertContent('<p>Home</p>');
 
         $this->assertTrue($terminated);
-        Log::shouldHaveReceived('warning')->once()->with('Amyla Insights could not increment a daily counter.');
+        $log->shouldHaveReceived('warning')->once()->with('Amyla Insights could not increment a daily counter.');
         Http::assertNothingSent();
     }
 

@@ -8,6 +8,22 @@ permissions:
   contents: read
 
 jobs:
+  security:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run checks
+        # Public logs must not contain findings or scanner diagnostics.
+        run: |
+          if ! bash tests/security-scan.sh >/dev/null 2>&1; then
+            echo '::error::Check failed. Run composer security:scan locally.'
+            exit 1
+          fi
+
   package:
     runs-on: ubuntu-latest
     name: Laravel ${{ matrix.laravel }} / PHP ${{ matrix.php }}
@@ -38,6 +54,8 @@ jobs:
       - run: composer update --with 'orchestra/testbench:${{ matrix.testbench }}' --prefer-dist --no-interaction --no-progress
       - run: composer audit
       - run: composer lint
+      - name: PHPStan with Larastan
+        run: composer analyse
       - run: composer test
       - name: Test Redis delivery and concurrent MySQL and PostgreSQL writers
         run: composer test:integration

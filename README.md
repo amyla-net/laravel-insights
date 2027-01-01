@@ -114,8 +114,13 @@ The package sets no tracking cookies. It does not store or send IP addresses, re
 composer install
 composer validate --strict
 composer lint
+composer analyse
 composer test
 ```
+
+`composer analyse` runs PHPStan with Larastan on the package, configuration, migrations and tests. CI runs the same check on pull requests and pushes to `main` for Laravel 12 and 13 on PHP 8.4 and 8.5.
+
+Run `composer security:scan` from a source checkout with Git and Docker to see the details of the **Static checks** job. It fetches pinned PHP and Laravel rules and runs Semgrep Community Edition offline against the package, configuration, migrations and tests. CI reports only pass or fail. Findings and scanner errors both fail the check. Keep detailed output out of public issues and pull requests.
 
 `composer test` runs the fast SQLite suite without Docker. From a source checkout, use `composer test:integration` to start disposable Redis, MySQL and PostgreSQL containers and run the [integration tests](docs/operations.md#integration-tests). Use `composer test:all` for both suites. The live loopback receiver tests run separately.
 

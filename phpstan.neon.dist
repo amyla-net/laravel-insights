@@ -1,0 +1,14 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 5
+    configDirectories:
+        - config
+    # Configuration, the clock and the shared cache can change between calls.
+    rememberPossiblyImpureFunctionValues: false
+    paths:
+        - src
+        - config
+        - database/migrations
+        - tests
