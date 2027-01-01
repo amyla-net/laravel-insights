@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Support Laravel 13 from 13.25 alongside Laravel 12 from 12.66. Test both with PHP 8.4 and 8.5.
+- Guide migration publication with `insights:install` and verify local settings with `insights:doctor`. The explicit `--connect` option verifies project and site access without sending counters.
+- Add an optional 15-minute production schedule with staggered site groups and capacity for delayed days. Existing manual schedules and disabled defaults are preserved.
+
 ## 0.3.0 - 2026-12-29
 
 - **Breaking change** · `AMYLA_INSIGHTS_ENABLED` opts into capture, including production. Delivery also requires `AMYLA_INSIGHTS_SEND_ENABLED`. Both default to false. [Disable both switches before upgrading](docs/operations.md#upgrading-to-03) and remove the obsolete live switch.

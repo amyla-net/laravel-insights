@@ -1,6 +1,13 @@
 # Releasing Laravel Insights
 
-The planned first tag is `v0.1.0`. Composer derives versions from Git tags. Do not set a version in `composer.json`.
+Composer derives versions from Git tags. Do not set a version in `composer.json`.
+
+## Beta checks
+
+1. Run the package suite, distribution comparison and PostgreSQL integration on both Laravel 12 and 13. Verify PHP 8.4 and 8.5.
+2. Install into clean Laravel 12 and 13 applications. Run `insights:install` twice, check for one copy of each migration, migrate, refresh cached configuration and run the offline doctor.
+3. Exercise the connection check against a disposable loopback receiver. Confirm the outbox stays unchanged. Check upgrades with pending revisions and verify a single active schedule in each test application.
+4. Review the changelog and install instructions against the actual release. Obtain approval for the exact tag and for each consumer switch separately.
 
 ## Before public access
 

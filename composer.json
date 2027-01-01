@@ -12,16 +12,16 @@
         "php": "^8.4",
         "amyla/ip-lookup": "^0.1.0",
         "guzzlehttp/guzzle": "^7.9",
-        "illuminate/console": "^12.0",
-        "illuminate/database": "^12.0",
-        "illuminate/http": "^12.66",
-        "illuminate/support": "^12.0",
+        "illuminate/console": "^12.0 || ^13.0",
+        "illuminate/database": "^12.0 || ^13.0",
+        "illuminate/http": "^12.66 || ^13.25",
+        "illuminate/support": "^12.0 || ^13.0",
         "ramsey/uuid": "^4.7",
         "vlucas/phpdotenv": "^5.6"
     },
     "require-dev": {
         "laravel/pint": "^1.25",
-        "orchestra/testbench": "^10.0",
+        "orchestra/testbench": "^10.0 || ^11.0",
         "phpunit/phpunit": "^12.5 || ^13.0"
     },
     "archive": {

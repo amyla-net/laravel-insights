@@ -9,6 +9,8 @@ return [
     // Capture is opt-in. Delivery also requires the capture switch.
     'enabled' => env('AMYLA_INSIGHTS_ENABLED', false),
     'send_enabled' => env('AMYLA_INSIGHTS_SEND_ENABLED', false),
+    // Opt in only after removing any manual Insights schedule.
+    'schedule' => env('AMYLA_INSIGHTS_SCHEDULE', false),
     'origin' => env('AMYLA_INSIGHTS_ORIGIN', 'http://127.0.0.1:8001'),
     // Lab only. The live sender reads its credential at runtime, outside config:cache.
     'token' => env('AMYLA_INSIGHTS_TOKEN'),

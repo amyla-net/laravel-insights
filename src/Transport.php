@@ -49,35 +49,73 @@ final class Transport
         }
 
         try {
-            $live = $destination['live'];
-            $request = $live
-                ? app(LiveHttp::class)->createPendingRequest()
-                : Http::withoutGlobalConfiguration(static fn () => Http::createPendingRequest());
-            $response = $request->acceptJson()
-                ->withToken($destination['token'])
-                ->withBody($body, 'application/json')
-                ->withOptions(['proxy' => '', 'debug' => false, 'verify' => true])
-                ->withoutRedirecting()
-                // Allow Laravel Cloud to wake up. The outbox schedules any retry.
-                ->connectTimeout($live ? 5 : 1)
-                ->timeout($live ? 30 : 3)
-                ->post($destination['url']);
-
-            return $this->outcome($response);
+            return $this->outcome($this->post($destination, $body));
         } catch (Throwable) {
             // The receiver may have committed. Keep exception text and credentials out of the outbox.
             return Delivery::Retry;
         }
     }
 
-    /** @return array{url: string, token: string, live: bool}|null */
-    private function destination(): ?array
+    /** Explicit CLI diagnostic. Never claim or acknowledge a report, even when delivery is enabled. */
+    public function check(string $site): Delivery
     {
-        if (! Insights::enabled() || config('insights.send_enabled') !== true) {
+        if (PHP_SAPI !== 'cli' || ! app()->runningInConsole() || request()->route() !== null
+            || Contract::version() !== 2 || ! in_array($site, Contract::sites(), true)) {
+            return Delivery::Unavailable;
+        }
+
+        $destination = $this->destination(check: true);
+        if ($destination === null) {
+            return Delivery::Unavailable;
+        }
+
+        try {
+            $response = $this->post($destination, json_encode(['site' => $site], JSON_THROW_ON_ERROR));
+            if (! $this->isJsonOk($response)) {
+                return $response->clientError() && ! in_array($response->status(), [408, 429], true)
+                    ? Delivery::Rejected : Delivery::Retry;
+            }
+
+            $reply = $response->json();
+
+            return is_array($reply) && count($reply) === 3 && ($reply['status'] ?? null) === 'connected'
+                && ($reply['project'] ?? null) === Contract::project() && ($reply['site'] ?? null) === $site
+                ? Delivery::Accepted : Delivery::Rejected;
+        } catch (Throwable) {
+            return Delivery::Retry;
+        }
+    }
+
+    /** @param  array{url: string, token: string, live: bool}  $destination */
+    private function post(array $destination, string $body): Response
+    {
+        $live = $destination['live'];
+        $request = $live
+            ? app(LiveHttp::class)->createPendingRequest()
+            : Http::withoutGlobalConfiguration(static fn () => Http::createPendingRequest());
+
+        return $request->acceptJson()
+            ->withToken($destination['token'])
+            ->withBody($body, 'application/json')
+            ->withOptions(['proxy' => '', 'debug' => false, 'verify' => true])
+            ->withoutRedirecting()
+            // Allow Laravel Cloud to wake up.
+            ->connectTimeout($live ? 5 : 1)
+            ->timeout($live ? 30 : 3)
+            ->post($destination['url']);
+    }
+
+    /** @return array{url: string, token: string, live: bool}|null */
+    private function destination(bool $check = false): ?array
+    {
+        if (! Insights::storageAllowed() || Insights::hasObsoleteLiveSwitch()) {
+            return null;
+        }
+        if (! $check && (! Insights::enabled() || config('insights.send_enabled') !== true)) {
             return null;
         }
 
-        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/daily';
+        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : 'daily');
         $origin = config('insights.origin');
         if (app()->isProduction()) {
             if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()
@@ -127,6 +165,13 @@ final class Transport
         }
     }
 
+    private function isJsonOk(Response $response): bool
+    {
+        $mediaType = trim(explode(';', $response->header('Content-Type'), 2)[0]);
+
+        return $response->ok() && strtolower($mediaType) === 'application/json';
+    }
+
     private function outcome(Response $response): Delivery
     {
         if ($response->status() === 409) {
@@ -142,8 +187,7 @@ final class Transport
         }
 
         // Only an explicit acknowledgement can mark a revision as delivered.
-        $mediaType = trim(explode(';', $response->header('Content-Type'), 2)[0]);
-        if (! $response->ok() || strtolower($mediaType) !== 'application/json') {
+        if (! $this->isJsonOk($response)) {
             return Delivery::Retry;
         }
 

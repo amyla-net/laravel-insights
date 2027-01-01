@@ -143,24 +143,42 @@ final class DatabaseDailyReports implements DailyReports
             ->where('available_at', '<=', Date::now('UTC')->timestamp);
     }
 
-    /** @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}> */
-    public function claim(int $limit, bool $completed = false): iterable
+    /**
+     * @param  list<string>|null  $sites
+     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}>
+     */
+    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable
     {
         if (! Insights::enabled()) {
             return;
         }
 
-        $candidates = $this->due($completed)->orderBy('day')->orderBy('site')->limit($limit)->get();
-        foreach ($candidates as $row) {
-            // Compare and set outside the network request. A crashed worker's lease
-            // expires. A newer count between SELECT and UPDATE defers this candidate.
+        $query = $this->due($completed);
+        if ($sites !== null) {
+            // Reserve capacity for current totals even while draining an old backlog.
+            $query->whereIn('site', $sites)
+                ->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+        }
+        $candidates = $query->orderBy('available_at')->orderBy('day')->orderBy('site')
+            ->limit($limit)->get(['day', 'site', 'revision', 'acknowledged', 'failures', 'available_at']);
+        foreach ($candidates as $candidate) {
             $lease = (string) Str::uuid();
-            $updated = $this->due($completed)->where('site', $row->site)->where('day', $row->day)
-                ->where('revision', $row->revision)->where('failures', $row->failures)->update([
-                    'lease' => $lease,
-                    'available_at' => Date::now('UTC')->timestamp + 120,
-                ]);
-            if ($updated !== 1) {
+            $row = DB::transaction(function () use ($completed, $candidate, $sites, $lease) {
+                // Claim on the writer and read one snapshot under the same lock. The network
+                // request happens after commit. Never undo a competing worker's acknowledgement or backoff.
+                $claim = $this->due($completed)->where('site', $candidate->site)->where('day', $candidate->day)
+                    ->where('acknowledged', $candidate->acknowledged)->where('failures', $candidate->failures)
+                    ->where('available_at', $candidate->available_at);
+                if ($sites === null) {
+                    // Manual runs retain their original selection. Scheduled groups take the latest
+                    // revision so traffic during a slow earlier request cannot starve a busy site.
+                    $claim->where('revision', $candidate->revision);
+                }
+                $updated = $claim->update(['lease' => $lease, 'available_at' => Date::now('UTC')->timestamp + 120]);
+
+                return $updated === 1 ? $this->row($candidate->site, $candidate->day)->firstOrFail() : null;
+            }, attempts: 3);
+            if ($row === null) {
                 continue;
             }
 
@@ -182,7 +200,8 @@ final class DatabaseDailyReports implements DailyReports
     {
         $changes = match ($result) {
             Delivery::Accepted, Delivery::Duplicate => [
-                'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => 0,
+                // A busy site goes behind older due rows when its next revision arrives.
+                'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => Date::now('UTC')->timestamp,
             ],
             Delivery::Retry, Delivery::Unavailable => [
                 'failures' => $claim['failures'] + 1,
