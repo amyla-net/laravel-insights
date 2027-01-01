@@ -6,6 +6,7 @@ namespace Amyla\Insights\Console;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -26,9 +27,8 @@ final class ReportStatus extends Command
         if (! Insights::storageAllowed()) {
             return self::SUCCESS;
         }
-        $this->line('Capture schema: v'.Contract::version());
-        if ($reports->hasSchemaConflict()) {
-            $this->warn('Today already contains a different schema. Restore the original version until midnight UTC.');
+        if (Contract::version() === 4) {
+            $this->line('Pending events: '.app(EventOutbox::class)->pending());
         }
         $pending = $reports->pending();
         if ($pending === []) {

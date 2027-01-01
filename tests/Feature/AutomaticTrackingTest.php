@@ -268,7 +268,7 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         ] as $invalid) {
             $this->assertFalse(Contract::valid(array_replace($data, $invalid)));
         }
-        config(['insights.schema_version' => 4]);
+        config(['insights.schema_version' => 3]);
         $this->assertFalse(Insights::enabled());
     }
 }

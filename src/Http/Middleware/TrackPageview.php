@@ -6,8 +6,8 @@ namespace Amyla\Insights\Http\Middleware;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\EventRecorder;
 use Amyla\Insights\Insights;
-use Amyla\Insights\Measurement;
 use Amyla\Insights\RequestClassifier;
 use Closure;
 use Illuminate\Http\Request;
@@ -22,10 +22,11 @@ final class TrackPageview
 
     public function handle(Request $request, Closure $next): mixed
     {
+        $start = Insights::enabled() && Contract::version() === 4 ? Date::now('UTC')->toDateTimeImmutable() : null;
         $response = $next($request);
 
         if (Insights::enabled()) {
-            $request->attributes->set(self::TIME, Date::now('UTC')->toDateTimeImmutable());
+            $request->attributes->set(self::TIME, $start ?? Date::now('UTC')->toDateTimeImmutable());
         }
 
         return $response;
@@ -52,8 +53,9 @@ final class TrackPageview
                 return;
             }
 
-            $events = $success && Contract::version() >= 2
-                ? array_keys($request->attributes->get(Insights::class.'.events', [])) : [];
+            // A confirmed action can precede a later response error. Only legacy reports infer success from the response.
+            $events = Contract::version() === 4 || ($success && Contract::version() === 2)
+                ? $request->attributes->get(Insights::class.'.events', []) : [];
             $page = $classifier->page($request, $response);
             if ($page === null && $events === []) {
                 return;
@@ -62,16 +64,16 @@ final class TrackPageview
             $site = $page['site'] ?? $classifier->site($request);
             if ($site !== null) {
                 unset($page['site']);
-                if (Contract::version() === 3) {
-                    app(Measurement::class)->record($request, $site, $at, $page, $events);
+                if (Contract::version() === 4) {
+                    app(EventRecorder::class)->record($request, $site, $at, $page, $events);
                 } else {
-                    app(DailyReports::class)->record($site, $day, $page, $events);
+                    app(DailyReports::class)->record($site, $day, $page, array_keys($events));
                 }
             }
         } catch (Throwable) {
             // No exception text, URL, request context, payload or credentials.
             try {
-                Log::warning('Amyla Insights could not increment a daily counter.');
+                Log::warning(Contract::version() === 4 ? 'Amyla Insights could not persist request events.' : 'Amyla Insights could not increment a daily counter.');
             } catch (Throwable) {
                 // A failed logger must not interrupt other terminating middleware.
             }

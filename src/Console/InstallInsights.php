@@ -14,7 +14,7 @@ final class InstallInsights extends Command
     protected $signature = 'insights:install
                             {--project= : Project slug from the dashboard}
                             {--config : Publish the optional configuration file}
-                            {--measurement : Also publish the optional v3 measurement migration}';
+                            {--events : Also publish the optional v4 events migration}';
 
     protected $description = 'Prepare the Insights migrations and show setup steps without enabling tracking';
 
@@ -43,7 +43,7 @@ final class InstallInsights extends Command
         if (! $this->prepareMigrations()) {
             return self::FAILURE;
         }
-        if (($this->option('measurement') || Contract::version() === 3) && ! $this->prepareMeasurement()) {
+        if (($this->option('events') || Contract::version() === 4) && ! $this->prepareEvents()) {
             return self::FAILURE;
         }
         if ($this->option('config') && $this->call('vendor:publish', ['--tag' => ['amyla-insights-config']]) !== self::SUCCESS) {
@@ -62,23 +62,23 @@ final class InstallInsights extends Command
         return self::SUCCESS;
     }
 
-    private function prepareMeasurement(): bool
+    private function prepareEvents(): bool
     {
-        $files = glob(database_path('migrations/*_create_amyla_insights_measurement_tables.php'));
+        $files = glob(database_path('migrations/*_create_amyla_insights_events_table.php'));
         if ($files && count($files) === 1) {
             return true;
         }
 
         try {
-            if ($files === [] && ! Schema::hasTable('amyla_insights_measurement') && ! Schema::hasTable('amyla_insights_visitors')) {
-                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-measurement']]) === self::SUCCESS;
+            if ($files === [] && ! Schema::hasTable('amyla_insights_events')) {
+                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-events']]) === self::SUCCESS;
             }
         } catch (Throwable) {
             $this->error('Check the database connection before publishing migrations.');
 
             return false;
         }
-        $this->error('Review existing measurement tables and migrations before enabling v3.');
+        $this->error('Review existing events tables and migrations before enabling v4.');
 
         return false;
     }

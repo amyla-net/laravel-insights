@@ -29,6 +29,13 @@ final class DatabaseDailyReports implements DailyReports
         return $this->rows()->where('site', $site)->where('day', $day);
     }
 
+    private function blank(): array
+    {
+        $actions = Contract::version() === 1 ? ['contacts' => 0] : ['events' => []];
+
+        return ['views' => 0] + $actions + array_fill_keys(Contract::DIMENSIONS, []);
+    }
+
     private function insert(string $site, string $day, array $totals): bool
     {
         return $this->rows()->insertOrIgnore([
@@ -43,15 +50,12 @@ final class DatabaseDailyReports implements DailyReports
 
     private function payload(string $site, string $day, int $revision, array $totals): array
     {
-        // The stored keys uniquely identify the wire version without rewriting pre-upgrade rows.
-        $version = array_key_exists('measurement', $totals) ? 3 : (array_key_exists('events', $totals) ? 2 : 1);
-        $expected = Contract::blank($version);
-        if (array_diff_key($totals, $expected) || array_diff_key($expected, $totals)) {
+        if (array_diff_key($totals, $this->blank())) {
             return [];
         }
 
         return [
-            'schema_version' => $version,
+            'schema_version' => Contract::version(),
             'revision' => $revision,
             'site' => $site,
             'date' => $day,
@@ -86,18 +90,12 @@ final class DatabaseDailyReports implements DailyReports
             throw new InvalidArgumentException('Unknown breakdown.');
         }
         if ((Contract::version() === 1 && $events !== [])
-            || (Contract::version() >= 2 && $events === [] && $dimensions === null)) {
+            || (Contract::version() === 2 && $events === [] && $dimensions === null)) {
             throw new InvalidArgumentException('Invalid action.');
         }
-        $first = $this->increment(Contract::blank(Contract::version()), $dimensions, $events);
+        $first = $this->increment($this->blank(), $dimensions, $events);
         if (! Contract::valid($this->payload($site, $day, 1, $first))) {
             throw new InvalidArgumentException('Invalid counter.');
-        }
-
-        if (Contract::version() === 3) {
-            $this->measure($site, $day, fn (array $totals) => $this->increment($totals, $dimensions, $events));
-
-            return;
         }
 
         DB::transaction(function () use ($site, $day, $first, $dimensions, $events): void {
@@ -114,9 +112,7 @@ final class DatabaseDailyReports implements DailyReports
                 $row = $locked->firstOrFail();
             }
 
-            $stored = json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR);
-            $this->requireCurrentVersion($site, $day, $stored);
-            $totals = $this->increment($stored, $dimensions, $events);
+            $totals = $this->increment(json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR), $dimensions, $events);
             $revision = $row->revision + 1;
             if (! Contract::valid($this->payload($site, $day, $revision, $totals))) {
                 throw new LogicException('Invalid daily totals.');
@@ -125,114 +121,9 @@ final class DatabaseDailyReports implements DailyReports
         }, attempts: 3);
     }
 
-    private function requireCurrentVersion(string $site, string $day, array $totals): void
-    {
-        if (($this->payload($site, $day, 1, $totals)['schema_version'] ?? null) !== Contract::version()) {
-            throw new LogicException('Cannot mix Insights schemas within a UTC day.');
-        }
-    }
-
-    public function measure(string $site, string $day, callable $update): void
-    {
-        if (! Insights::enabled() || Contract::version() !== 3) {
-            return;
-        }
-        if (! Contract::validDay($day) || ! in_array($site, Contract::sites(), true)) {
-            throw new InvalidArgumentException('Invalid site or day.');
-        }
-
-        DB::transaction(function () use ($site, $day, $update): void {
-            // Reserve the day before touching any visitor rows. This also acquires SQLite's write lock.
-            $created = $this->insert($site, $day, Contract::blank(3));
-            $row = $this->row($site, $day)->lockForUpdate()->firstOrFail();
-            $totals = json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR);
-            $this->requireCurrentVersion($site, $day, $totals);
-            if (($totals['measurement']['state'] ?? null) !== 'pending') {
-                throw new LogicException('The measurement for this day is closed.');
-            }
-
-            $next = $update($totals);
-            if ($next === $totals) {
-                if ($created) {
-                    $this->row($site, $day)->delete();
-                }
-
-                return;
-            }
-            if (($next['measurement']['state'] ?? null) !== 'pending') {
-                throw new LogicException('Only a completed UTC day can be finalized.');
-            }
-            $revision = $created ? 1 : $row->revision + 1;
-            $this->saveMeasurement($site, $day, $revision, $next);
-        }, attempts: 3);
-    }
-
-    public function finalize(string $site, string $day, callable $update): bool
-    {
-        if (! Insights::storageAllowed() || ! Contract::validDay($day)
-            || $day >= Date::today('UTC')->toDateString() || ! in_array($site, Contract::sites(), true)) {
-            return false;
-        }
-
-        return DB::transaction(function () use ($site, $day, $update): bool {
-            $query = $this->row($site, $day);
-            if ($query->getConnection()->getDriverName() === 'sqlite') {
-                $query->update(['revision' => DB::raw('revision')]);
-            }
-            $row = $query->lockForUpdate()->first();
-            if ($row === null) {
-                return false;
-            }
-            $totals = json_decode($row->totals, true, flags: JSON_THROW_ON_ERROR);
-            if (($totals['measurement']['state'] ?? null) !== 'pending') {
-                return false;
-            }
-            $next = $update($totals);
-            if (($next['measurement']['state'] ?? null) === 'pending'
-                || array_replace($next, ['measurement' => $totals['measurement']]) !== $totals) {
-                throw new LogicException('Only a pending measurement may be finalized.');
-            }
-            $this->saveMeasurement($site, $day, $row->revision + 1, $next);
-
-            return true;
-        }, attempts: 3);
-    }
-
-    private function saveMeasurement(string $site, string $day, int $revision, array $totals): void
-    {
-        $payload = $this->payload($site, $day, $revision, $totals);
-        if (($payload['schema_version'] ?? null) !== 3 || ! Contract::valid($payload, archived: true)) {
-            throw new LogicException('Invalid measurement totals.');
-        }
-        // Drop the optional block as a unit before persisting a revision that would exceed the wire limit.
-        if (isset($payload['measurement']['analysis'])
-            && strlen(json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) > 2_097_152) {
-            unset($totals['measurement']['analysis']);
-        }
-        $this->row($site, $day)->update([
-            'totals' => json_encode($totals, JSON_THROW_ON_ERROR), 'revision' => $revision,
-        ]);
-    }
-
-    public function hasSchemaConflict(): bool
-    {
-        $today = $this->rows()->where('day', Date::today('UTC')->toDateString())->whereIn('site', Contract::sites());
-
-        // Test the distinguishing keys on the writer, avoiding a download of every site's counters.
-        return match (Contract::version()) {
-            1 => $today->whereJsonDoesntContainKey('totals->contacts')->exists(),
-            2 => $today->where(fn (Builder $row) => $row->whereJsonDoesntContainKey('totals->events')
-                ->orWhereJsonContainsKey('totals->measurement'))->exists(),
-            default => $today->whereJsonDoesntContainKey('totals->measurement')->exists(),
-        };
-    }
-
     public function markZero(string $site, string $day): bool
     {
-        $totals = Contract::blank(Contract::version());
-        if (Contract::version() === 3) {
-            $totals['measurement'] = ['state' => 'unavailable'];
-        }
+        $totals = $this->blank();
 
         return Insights::enabled() && Contract::valid($this->payload($site, $day, 1, $totals))
             && $day < Date::today('UTC')->toDateString() && $this->insert($site, $day, $totals);
@@ -283,7 +174,7 @@ final class DatabaseDailyReports implements DailyReports
      */
     public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $retriesOnly = false): iterable
     {
-        if (! Insights::enabled()) {
+        if (! Insights::enabled() || Contract::version() === 4) {
             return;
         }
 
@@ -332,16 +223,6 @@ final class DatabaseDailyReports implements DailyReports
         }
     }
 
-    private function retryDelay(int $failures, ?int $retryAfter): int
-    {
-        $half = min(1800, 30 * (2 ** min(6, $failures)));
-        // Keep jitter even if every sender gets the same Retry-After. A delay beyond
-        // the 180-day retention window already outlives the row and must not overflow.
-        $minimum = min($retryAfter ?? 0, 180 * 86400);
-
-        return max($half, $minimum) + random_int(0, $half);
-    }
-
     public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void
     {
         $changes = match ($result) {
@@ -352,7 +233,7 @@ final class DatabaseDailyReports implements DailyReports
             Delivery::Retry, Delivery::Unavailable => [
                 'failures' => $claim['failures'] + 1,
                 // available_at has second precision. Never round a server minimum down.
-                'available_at' => Date::now('UTC')->ceilSecond()->timestamp + $this->retryDelay($claim['failures'], $retryAfter),
+                'available_at' => Date::now('UTC')->ceilSecond()->timestamp + DeliveryAttempt::retryDelay($claim['failures'], $retryAfter),
             ],
             Delivery::Conflict, Delivery::Rejected => ['blocked' => $result->value, 'available_at' => 0],
         };
@@ -395,6 +276,8 @@ final class DatabaseDailyReports implements DailyReports
 
     public function prune(): int
     {
-        return $this->rows()->where('day', '<', Contract::earliest())->delete();
+        return $this->rows()->where('day', '<', Contract::earliest())
+            ->when(Contract::version() === 4, fn ($query) => $query->whereColumn('revision', 'acknowledged'))
+            ->delete();
     }
 }

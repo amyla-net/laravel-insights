@@ -20,9 +20,21 @@ final class DeliveryBatch
         bool $retriesOnly = false,
         ?callable $output = null,
     ): bool {
+        if (DeliveryAttempt::paused()) {
+            return true;
+        }
+        if (Contract::version() === 4) {
+            $ok = app(EventOutbox::class)->send($this->transport, $limit, $sites, $completed, $retriesOnly);
+            if (! $ok && $output !== null) {
+                $output('Unconfirmed events remain in the outbox.');
+            }
+
+            return $ok;
+        }
         $success = true;
         foreach ($this->reports->claim($limit, $completed, $sites, $retriesOnly) as $claim) {
-            $attempt = $this->transport->attempt($claim['payload'], archived: true);
+            $attempt = $this->transport->attempt($claim['payload']);
+            $attempt->deferProject();
             $this->reports->settle($claim, $attempt->result, $attempt->retryAfter);
             if ($output !== null) {
                 $output(sprintf('%s %s %s', $claim['site'], $claim['day'], $attempt->result->value));

@@ -32,7 +32,7 @@ final class RequestClassifier
             'pages' => $page,
             'referrers' => $this->referrer($request),
             'countries' => $this->country($request),
-            'devices' => Contract::version() === 3 ? $this->deviceClass($request) : $this->device($agent),
+            'devices' => $this->device($agent),
             'browsers' => $this->browser($agent),
         ];
     }
@@ -58,7 +58,7 @@ final class RequestClassifier
             return $key;
         }
 
-        return Contract::page($path) ? $path : null;
+        return Contract::page($path) ? $path : (Contract::version() === 4 ? '/unclassified-route' : null);
     }
 
     /** Called explicitly after the application has confirmed a successful submission, including AJAX. */
@@ -117,8 +117,8 @@ final class RequestClassifier
         }
 
         $site = $this->canonicalSite($host);
-        if (Contract::version() === 3) {
-            $exclude = config('insights.measurement.exclude_attribute');
+        if (Contract::version() === 4) {
+            $exclude = config('insights.exclude_attribute');
             if ($exclude !== null && (! is_string($exclude) || $exclude === '' || $request->attributes->get($exclude, false) !== false)) {
                 return null;
             }
@@ -137,14 +137,16 @@ final class RequestClassifier
             }
         }
 
-        // A best-effort filter for common crawlers and monitoring agents.
-        $agent = trim((string) $request->userAgent());
-        if ($agent === '' || ! mb_check_encoding($agent, 'UTF-8')
-            || preg_match('~bot|spider|crawl|slurp|preview|headless|lighthouse|facebookexternalhit|whatsapp|monitor|uptime|curl/|wget/|python-requests/~i', $agent)) {
-            return null;
-        }
+        return Contract::version() === 4 || ! $this->automated($request) ? $site : null;
+    }
 
-        return $site;
+    /** In v4 this is a hint for the interface. Keep even unrecognized clients. */
+    public function automated(Request $request): bool
+    {
+        $agent = trim((string) $request->userAgent());
+
+        return $agent === '' || ! mb_check_encoding($agent, 'UTF-8')
+            || preg_match('~bot|spider|crawl|slurp|preview|headless|lighthouse|facebookexternalhit|whatsapp|monitor|uptime|curl/|wget/|python-requests/~i', $agent) === 1;
     }
 
     private function optedOut(Request $request): bool
@@ -282,24 +284,6 @@ final class RequestClassifier
         return false;
     }
 
-    // Keep v3 separate from the legacy device rules. No operating system, model,
-    // language or minor version is part of the visitor estimate.
-    private function deviceClass(Request $request): string
-    {
-        $agent = strtolower((string) $request->userAgent());
-        // Only consume coarse hints already supplied by the browser.
-        if (preg_match('~mobile|tablet|edga/|edgios/|fxios/|crios/~', $agent)
-            || preg_match('~"(?:Mobile|Tablet)"~i', (string) $request->header('Sec-CH-UA-Form-Factors'))) {
-            return 'mobile';
-        }
-
-        return match ($request->header('Sec-CH-UA-Mobile')) {
-            '?1' => 'mobile',
-            '?0' => 'desktop',
-            default => $this->browser($agent) === 'other' ? 'other' : 'desktop',
-        };
-    }
-
     /** @return array{string, ?string, string} Browser family, major version, device class. */
     public function visitorClass(Request $request): array
     {
@@ -315,7 +299,7 @@ final class RequestClassifier
         $major = $token && preg_match('~\b'.$token.'/([1-9][0-9]{0,2})(?=[.\s;)]|$)~', $agent, $match)
             ? $match[1] : null;
 
-        return [$family, $major, $this->deviceClass($request)];
+        return [$family, $major, $this->device($agent)];
     }
 
     /** Only Laravel's resolved address is eligible. Reject ambiguous proxy metadata. */
@@ -360,7 +344,7 @@ final class RequestClassifier
 
     private function browser(string $agent): string
     {
-        if (Contract::version() === 3 && preg_match('~\b(?:opr|opera|samsungbrowser|vivaldi|yabrowser|ucbrowser|duckduckgo|brave)/~', $agent)) {
+        if (Contract::version() === 4 && preg_match('~\b(?:opr|opera|samsungbrowser|vivaldi|yabrowser|ucbrowser|duckduckgo|brave)/~', $agent)) {
             return 'other';
         }
 

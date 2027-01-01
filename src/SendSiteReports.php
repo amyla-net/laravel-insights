@@ -49,8 +49,8 @@ final class SendSiteReports implements ShouldBeUnique, ShouldQueue
             || ! in_array($this->site, Contract::sites(), true)) {
             return;
         }
-        if (! $transport->ready() || $reports->hasSchemaConflict()) {
-            throw new RuntimeException('Check the Insights worker credentials, origin and schema.');
+        if (! $transport->ready()) {
+            throw new RuntimeException('Check the Insights worker credentials and origin.');
         }
 
         $batch = new DeliveryBatch($reports, $transport);

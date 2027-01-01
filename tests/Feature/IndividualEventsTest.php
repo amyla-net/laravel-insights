@@ -1,0 +1,214 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Tests\Feature;
+
+use Amyla\Insights\DailyReports;
+use Amyla\Insights\DeliverySchedule;
+use Amyla\Insights\EventOutbox;
+use Amyla\Insights\Http\Middleware\TrackPageview;
+use Amyla\Insights\Insights;
+use Amyla\Insights\SendSiteReports;
+use Amyla\Insights\Transport;
+use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Date;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
+use Tests\DatabaseTestCase;
+
+final class IndividualEventsTest extends DatabaseTestCase
+{
+    protected function setUp(): void
+    {
+        parent::setUp();
+        (require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php')->up();
+        config([
+            'app.key' => 'example-application-key',
+            'insights.schema_version' => 4,
+            'insights.send_enabled' => true,
+            'insights.token' => 'web_'.str_repeat('c', 64),
+        ]);
+        Http::preventStrayRequests();
+        Route::get('/article/{slug}', fn () => 'OK')->middleware(TrackPageview::class);
+    }
+
+    private function events(): array
+    {
+        return DB::table(EventOutbox::TABLE)->orderBy('id')->pluck('payload')
+            ->map(fn ($data) => json_decode($data, true, flags: JSON_THROW_ON_ERROR))->all();
+    }
+
+    public function test_a_single_pageview_reaches_the_receiver_without_any_minimum(): void
+    {
+        $this->withServerVariables(['REMOTE_ADDR' => '8.8.8.8'])
+            ->get('https://example.org/article/private?utm_source=news&utm_content=one&utm_term=person@example.net&secret=abc', [
+                'User-Agent' => 'Mozilla/5.0 (iPad) Version/18.0 Safari/604.1',
+                'Referer' => 'https://search.example.org/secret?q=abc',
+            ])->assertOk();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 1);
+        $event = $this->events()[0];
+        $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $event['visitor']);
+        $this->assertSame('/article/{slug}', $event['page']);
+        $this->assertSame(['utm_source' => 'news', 'utm_content' => 'one'], $event['campaign']);
+        $this->assertSame(['pageview', 'tablet', 'safari', 18, false], array_map(fn ($key) => $event[$key], ['type', 'device', 'browser', 'major', 'automated']));
+        $this->assertDoesNotMatchRegularExpression('/private|Mozilla|8\.8\.8\.8|person|secret/', json_encode($event));
+        $this->assertDatabaseCount('amyla_insights_days', 0);
+        $this->artisan('insights:status')->expectsOutputToContain('Pending events: 1')->assertSuccessful();
+        Http::fake(fn () => Http::response(['acknowledged' => [$event['id']]]));
+        $this->artisan('insights:send')->assertSuccessful();
+        Http::assertSent(fn (Request $request) => $request->url() === 'http://127.0.0.1:8001/api/v4/apps/example-site/analytics/events'
+            && $request->data() === ['schema_version' => 4, 'site' => 'example.org', 'events' => [$event]]);
+        $this->assertDatabaseCount(EventOutbox::TABLE, 0);
+    }
+
+    public function test_repeated_actions_keep_their_own_time_even_across_midnight(): void
+    {
+        Date::setTestNow('2027-01-01 23:59:59.123456 UTC');
+        Route::get('/actions', function () {
+            Insights::event('signup');
+            $this->travel(2)->seconds();
+            Insights::event('signup');
+
+            return 'OK';
+        })->middleware(TrackPageview::class);
+        $this->withServerVariables(['REMOTE_ADDR' => '8.8.4.4'])->get('https://example.org/actions')->assertOk();
+        [$view, $first, $second] = $this->events();
+        $this->assertSame('signup', $first['name']);
+        $this->assertSame($first['name'], $second['name']);
+        $this->assertNotSame($first['id'], $second['id']);
+        $this->assertSame('2027-01-01T23:59:59.123456Z', $first['at']);
+        $this->assertSame('2027-01-02T00:00:01.123456Z', $second['at']);
+        $this->assertNotSame($first['visitor'], $second['visitor']);
+        $this->assertSame($first['visitor'], $view['visitor']);
+    }
+
+    public function test_unknown_visitors_and_bot_hints_keep_the_observation_and_respect_opt_out(): void
+    {
+        $url = 'https://example.org/article/a?utm_source=a&utm_source=b';
+        $this->get($url, ['User-Agent' => 'bot'])->assertOk();
+        $this->get($url, ['DNT' => '1']);
+        $this->get($url, ['Sec-GPC' => '1']);
+        config(['insights.enabled' => false]);
+        $this->get($url);
+        $this->assertDatabaseCount(EventOutbox::TABLE, 1);
+        $this->assertNull($this->events()[0]['visitor']);
+        $this->assertTrue($this->events()[0]['automated']);
+        $this->assertArrayNotHasKey('campaign', $this->events()[0]);
+    }
+
+    public function test_only_distinct_acknowledged_ids_from_the_leased_batch_are_removed(): void
+    {
+        Insights::recordEvent('order.paid', 'example.org');
+        Insights::recordEvent('order.paid', 'example.org');
+        [$first, $second] = array_column($this->events(), 'id');
+        Http::fakeSequence()
+            ->push(['acknowledged' => [$first, 'unknown']])
+            ->push(['acknowledged' => [$first]])
+            ->push(['status' => 'accepted'])
+            ->push(['acknowledged' => [$second, $second]])
+            ->push(['acknowledged' => [$second]], 409)
+            ->push(['acknowledged' => [$second]]);
+        foreach ([2, 1, 1, 1, 1] as $pending) {
+            $this->artisan('insights:send')->assertFailed();
+            $this->assertDatabaseCount(EventOutbox::TABLE, $pending);
+            $this->travel(2)->hours();
+        }
+        $this->assertSame([$second], array_column($this->events(), 'id'));
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 0);
+    }
+
+    public function test_backlogs_are_batched_without_dropping_old_events_or_other_sites(): void
+    {
+        for ($i = 0; $i < 129; $i++) {
+            Insights::recordEvent("action$i", 'example.org');
+        }
+        Insights::recordEvent('other', 'example.com');
+        $this->travel(200)->days();
+        app(DailyReports::class)->prune();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 130);
+        Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
+        $outbox = app(EventOutbox::class);
+        $this->assertTrue($outbox->send(app(Transport::class), 1, ['example.org']));
+        $this->assertSame(30, $outbox->pending());
+        $this->assertTrue($outbox->send(app(Transport::class), 10, ['example.org']));
+        $this->assertSame(1, $outbox->pending());
+        $this->assertSame('other', $this->events()[0]['name']);
+    }
+
+    public function test_a_confirmed_action_survives_a_later_response_error(): void
+    {
+        Route::post('/action', function () {
+            Insights::event('confirmed');
+
+            return response('Error', 500);
+        })->middleware(TrackPageview::class);
+        $this->post('https://example.org/action')->assertStatus(500);
+        $this->assertSame(['confirmed'], array_column($this->events(), 'name'));
+    }
+
+    public function test_pause_and_worker_rollback_do_not_discard_previously_committed_events(): void
+    {
+        Insights::recordEvent('before', 'example.org');
+        DB::beginTransaction();
+        Insights::recordEvent('rolled.back', 'example.org');
+        DB::rollBack();
+        config(['insights.send_enabled' => false]);
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->assertSame(['before'], array_column($this->events(), 'name'));
+        $this->expectException(\LogicException::class);
+        (require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php')->down();
+    }
+
+    public function test_a_late_acknowledgement_cannot_clear_a_new_lease(): void
+    {
+        Insights::recordEvent('signup', 'example.org');
+        Http::fake(function ($request) {
+            DB::table(EventOutbox::TABLE)->update(['lease' => (string) Str::uuid()]);
+
+            return Http::response(['acknowledged' => [$request['events'][0]['id']]]);
+        });
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 1);
+    }
+
+    public function test_project_pause_covers_new_sites_and_retry_only_sends_failed_ids(): void
+    {
+        $this->freezeSecond();
+        config(['insights.schedule' => true]);
+        Insights::recordEvent('first', 'example.org');
+        $id = $this->events()[0]['id'];
+        Http::fakeSequence()->push([], 429, ['Retry-After' => '600'])->push(['acknowledged' => [$id]]);
+        $slot = intdiv(DeliverySchedule::offset('example-site', 'example.org'), 60);
+        $this->artisan("insights:dispatch $slot")->assertFailed();
+        Insights::recordEvent('new', 'example.com');
+        $this->travel(599)->seconds();
+        $this->artisan('insights:send')->assertSuccessful();
+        $this->artisan('insights:dispatch retry')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->assertDatabaseCount(EventOutbox::TABLE, 2);
+        $this->travel(32)->seconds();
+        $this->artisan('insights:dispatch retry')->assertSuccessful();
+        Http::assertSentCount(2);
+        $this->assertSame(['new'], array_column($this->events(), 'name'));
+    }
+
+    public function test_delayed_workers_recheck_scope_and_load_only_the_requested_site(): void
+    {
+        config(['insights.schedule' => true, 'insights.queue' => true]);
+        $job = new SendSiteReports('testing', 'example-site', 'example.org', 2, false, now()->timestamp);
+        Insights::recordEvent('signup', 'example.org');
+        Insights::recordEvent('second', 'example.com');
+        Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
+        config(['insights.send_enabled' => false]);
+        app()->call([$job, 'handle']);
+        Http::assertNothingSent();
+        config(['insights.send_enabled' => true]);
+        app()->call([$job, 'handle']);
+        Http::assertSentCount(1);
+        $this->assertSame(['second'], array_column($this->events(), 'name'));
+    }
+}

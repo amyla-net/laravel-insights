@@ -15,7 +15,7 @@ final class Contract
     {
         $config = config('insights', []);
         if (array_key_exists('schema_version', $config)) {
-            return in_array($config['schema_version'], [1, 2, 3], true) ? $config['schema_version'] : 0;
+            return in_array($config['schema_version'], [1, 2, 4], true) ? $config['schema_version'] : 0;
         }
 
         foreach (['pages', 'routes', 'hosts', 'contact_routes', 'referrers', 'countries'] as $key) {
@@ -96,7 +96,7 @@ final class Contract
             'pages' => $version === 1 ? self::pages() : [],
             'referrers' => $version === 1 ? self::referrers() : [],
             'countries' => $version === 1 ? self::countries() : [],
-            'devices' => $version === 3 ? ['desktop', 'mobile', 'other'] : ['desktop', 'mobile', 'tablet', 'other'],
+            'devices' => ['desktop', 'mobile', 'tablet', 'other'],
             'browsers' => ['chrome', 'safari', 'firefox', 'edge', 'other'],
         ];
     }
@@ -163,29 +163,15 @@ final class Contract
         return is_int($value) && $value >= 0 && $value <= 4_294_967_295;
     }
 
-    /** @internal The three disjoint key sets also identify pending pre-upgrade rows. */
-    public static function blank(int $version): array
-    {
-        $totals = ['views' => 0] + ($version === 1 ? ['contacts' => 0] : ['events' => []])
-            + array_fill_keys(self::DIMENSIONS, []);
-
-        return $version === 3 ? $totals + ['measurement' => ['state' => 'pending']] : $totals;
-    }
-
     /** @param  array<string,mixed>  $data */
-    public static function valid(array $data, bool $archived = false): bool
+    public static function valid(array $data): bool
     {
         $version = self::version();
-        // A previously opted-in day must keep its original protocol on retries after midnight.
-        if ($archived && $version > 0 && in_array($data['schema_version'] ?? null, [1, 2, 3], true)
-            && is_string($data['date'] ?? null) && $data['date'] < Date::today('UTC')->toDateString()) {
-            $version = $data['schema_version'];
-        }
         $dimensions = self::dimensions($version);
-        if ($version >= 2) {
+        if ($version === 2) {
             $dimensions['events'] = [];
         }
-        if ($version === 0 || count($data) !== ($version === 3 ? 12 : 11)
+        if (! in_array($version, [1, 2], true) || count($data) !== 11
             || ($data['schema_version'] ?? null) !== $version
             || ! is_int($data['revision'] ?? null) || $data['revision'] < 1
             || ! in_array($data['site'] ?? null, self::sites(), true)
@@ -208,113 +194,6 @@ final class Contract
             if ($key !== 'events' && $sum !== $data['views']) {
                 return false;
             }
-        }
-
-        return $version !== 3 || self::measurement($data);
-    }
-
-    private static function measurement(array $data): bool
-    {
-        $record = $data['measurement'] ?? null;
-        if (! is_array($record)) {
-            return false;
-        }
-        $state = $record['state'] ?? null;
-        if (in_array($state, ['pending', 'unavailable'], true)) {
-            return count($record) === 1;
-        }
-        if ($data['date'] >= Date::today('UTC')->toDateString()) {
-            return false;
-        }
-        if ($state === 'suppressed') {
-            return count($record) === 1;
-        }
-        $hasFunnel = array_key_exists('funnel', $record);
-        $hasAnalysis = array_key_exists('analysis', $record);
-        if ($state !== 'complete' || count($record) !== 9 + (int) $hasFunnel + (int) $hasAnalysis
-            || ! self::metrics($record, $data['views'])) {
-            return false;
-        }
-        $visitors = $record['visitors'];
-        $sessions = $record['sessions'];
-        $tracked = $record['tracked_views'];
-        $versions = $record['browser_versions'] ?? null;
-        $conversions = $record['conversions'] ?? null;
-        if (! is_array($versions) || count($versions) > 64 || ! is_array($conversions) || count($conversions) > 64) {
-            return false;
-        }
-        $families = [];
-        foreach ($versions as $name => $count) {
-            if (! is_string($name) || ! preg_match('/\A(chrome|safari|firefox|edge)\.[1-9][0-9]{0,2}\z/', $name, $match)
-                || ! self::count($count) || $count < 5) {
-                return false;
-            }
-            $families[$match[1]] = ($families[$match[1]] ?? 0) + $count;
-        }
-        foreach ($families as $family => $count) {
-            if (! self::safeDifference($data['browsers'][$family] ?? 0, $count)) {
-                return false;
-            }
-        }
-        if (! self::safeDifference($tracked, array_sum($families))) {
-            return false;
-        }
-        foreach ($conversions as $name => $count) {
-            if (! is_string($name) || ! self::event($name) || ! self::count($count) || $count < 5
-                || $count > ($data['events'][$name] ?? 0) || ! self::safeDifference($visitors, $count)) {
-                return false;
-            }
-        }
-
-        return (! $hasFunnel || self::funnel($record['funnel'], $sessions))
-            && (! $hasAnalysis || AnalysisContract::valid($record['analysis'], $record, $data['pages']));
-    }
-
-    /** @internal */
-    public static function metrics(array $record, int $views): bool
-    {
-        foreach (['visitors', 'tracked_views', 'pageviews', 'sessions', 'bounces'] as $name) {
-            if (! self::count($record[$name] ?? null)) {
-                return false;
-            }
-        }
-        $visitors = $record['visitors'];
-        $sessions = $record['sessions'];
-        $pageviews = $record['pageviews'];
-        $tracked = $record['tracked_views'];
-        $bounces = $record['bounces'];
-        $duration = $record['duration_seconds'] ?? null;
-        if ($visitors < 5 || $visitors > $sessions || $sessions > $pageviews || $pageviews > $tracked
-            || $tracked > $views || $bounces > $sessions || $pageviews < 2 * $sessions - $bounces
-            || ($bounces === $sessions && $pageviews !== $sessions)
-            || ! is_int($duration) || $duration < 0 || $duration > 1799 * ($pageviews - $sessions)
-            || $duration > 86_399 * $visitors) {
-            return false;
-        }
-
-        return true;
-    }
-
-    /** @internal */
-    public static function safeDifference(int $total, int $count): bool
-    {
-        return $total === $count || $total - $count >= 5;
-    }
-
-    /** @internal */
-    public static function funnel(mixed $funnel, int $sessions): bool
-    {
-        if (! is_array($funnel) || count($funnel) !== 2 || ! is_string($funnel['name'] ?? null)
-            || ! self::event($funnel['name']) || ! is_array($funnel['steps'] ?? null)
-            || ! array_is_list($funnel['steps']) || count($funnel['steps']) < 2 || count($funnel['steps']) > 8) {
-            return false;
-        }
-        $previous = $sessions;
-        foreach ($funnel['steps'] as $count) {
-            if (! self::count($count) || $count < 5 || ! self::safeDifference($previous, $count)) {
-                return false;
-            }
-            $previous = $count;
         }
 
         return true;

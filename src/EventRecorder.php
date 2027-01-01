@@ -1,0 +1,71 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Amyla\Insights;
+
+use DateTimeImmutable;
+use Illuminate\Http\Request;
+
+/** @internal Keep each observation. Session boundaries and attribution belong to the receiver. */
+final class EventRecorder
+{
+    public function __construct(private EventOutbox $outbox, private RequestClassifier $classifier) {}
+
+    public function record(Request $request, string $site, DateTimeImmutable $at, ?array $page, array $actions): void
+    {
+        [$browser, $major, $device] = $this->classifier->visitorClass($request);
+        $address = $this->classifier->clientAddress($request);
+        $visitor = function (DateTimeImmutable $time) use ($site, $address, $browser, $major, $device): ?string {
+            $key = config('app.key');
+            if ($address === null || ! is_string($key) || $key === '') {
+                return null;
+            }
+
+            return hash_hmac('sha256', implode("\0", [
+                'amyla-insights-v4', app()->environment(), Contract::project(), $site, $time->format('Y-m-d'),
+                $browser, $major, $device, $address,
+            ]), $key);
+        };
+
+        $events = [];
+        if ($page !== null) {
+            $view = TrackingEvent::base('pageview', $at, $visitor($at)) + [
+                'automated' => $this->classifier->automated($request),
+                'page' => $page['pages'], 'referrer' => $page['referrers'], 'country' => $page['countries'],
+                'browser' => $browser, 'major' => $major === null ? null : (int) $major, 'device' => $device,
+            ];
+            $tags = $this->campaign($request);
+            if ($tags !== []) {
+                $view['campaign'] = $tags;
+            }
+            $events[] = $view;
+        }
+        foreach ($actions as $action) {
+            $events[] = TrackingEvent::action($action['name'], $action['at'], $visitor($action['at']));
+        }
+        $this->outbox->append($site, $events);
+    }
+
+    private function campaign(Request $request): array
+    {
+        // PHP folds repeated query keys and rewrites dots. Only copy unambiguous campaign codes.
+        $tags = $seen = [];
+        foreach (explode('&', (string) $request->server->get('QUERY_STRING')) as $pair) {
+            [$key, $value] = explode('=', $pair, 2) + [1 => ''];
+            $key = urldecode($key);
+            if (! in_array($key, TrackingEvent::TAGS, true)) {
+                continue;
+            }
+            $value = urldecode($value);
+            if (! isset($seen[$key]) && TrackingEvent::tag($value)) {
+                $tags[$key] = $value;
+            } else {
+                unset($tags[$key]);
+            }
+            $seen[$key] = true;
+        }
+
+        return $tags;
+    }
+}

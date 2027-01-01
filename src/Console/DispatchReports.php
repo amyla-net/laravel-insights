@@ -8,8 +8,8 @@ use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\DeliveryBatch;
 use Amyla\Insights\DeliverySchedule;
+use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
-use Amyla\Insights\Measurement;
 use Amyla\Insights\SendSiteReports;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -29,11 +29,12 @@ final class DispatchReports extends Command
         }
 
         $slot = $this->argument('slot');
+        $outbox = Contract::version() === 4 ? app(EventOutbox::class) : $reports;
         $retry = $slot === 'retry';
         // Share the 20-request project budget between normal delivery and recovery.
         $limit = $retry ? 4 : 16;
         if ($retry) {
-            $sites = $reports->retrySites($limit);
+            $sites = $outbox->retrySites($limit);
             if ($sites === []) {
                 return self::SUCCESS;
             }
@@ -44,19 +45,12 @@ final class DispatchReports extends Command
             }
         }
 
-        // Finalize yesterday even without visits, a running worker or a valid credential.
-        app(Measurement::class)->purge();
         if (! $retry && app()->isProduction()) {
             $reports->prune();
         }
-        if ($reports->hasSchemaConflict()) {
-            $this->error('Today already contains a different schema. Restore the original version until midnight UTC.');
-
-            return self::FAILURE;
-        }
         $minute = Date::now('UTC')->startOfMinute();
         if (! $retry) {
-            $sites = $reports->pendingSites($sites);
+            $sites = $outbox->pendingSites($sites);
             // Rotate crowded slots so the same domains cannot monopolize backlog capacity.
             if (count($sites) > 8) {
                 $start = intdiv($minute->timestamp, 900) % count($sites);

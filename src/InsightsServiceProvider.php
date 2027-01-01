@@ -46,10 +46,10 @@ final class InsightsServiceProvider extends ServiceProvider
     {
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__.'/../config/insights.php' => config_path('insights.php')], 'amyla-insights-config');
-            // Keep the optional visitor tables independent of the two published legacy migrations.
+            // Keep the optional event table independent of the two published legacy migrations.
             foreach (glob(__DIR__.'/../database/migrations/*.php') as $file) {
-                $tag = str_ends_with($file, '_create_amyla_insights_measurement_tables.php')
-                    ? 'amyla-insights-measurement' : 'amyla-insights-migrations';
+                $tag = str_ends_with($file, '_create_amyla_insights_events_table.php')
+                    ? 'amyla-insights-events' : 'amyla-insights-migrations';
                 $this->publishesMigrations([$file => database_path('migrations/'.basename($file))], $tag);
             }
             $this->callAfterResolving(Schedule::class, DeliverySchedule::register(...));

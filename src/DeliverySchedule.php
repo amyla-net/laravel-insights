@@ -58,12 +58,6 @@ final class DeliverySchedule
         return is_string($driver) && ! in_array($driver, ['', 'sync', 'null', 'background', 'deferred'], true);
     }
 
-    public static function frequentCleanup(): bool
-    {
-        // A rollback can leave private state outstanding. Avoid a database query during application boot.
-        return Contract::version() === 3 || (bool) glob(database_path('migrations/*_create_amyla_insights_measurement_tables.php'));
-    }
-
     public static function register(Schedule $schedule): void
     {
         if (config('insights.schedule') !== true || ! app()->isProduction() || ! Insights::storageAllowed()) {
@@ -73,12 +67,7 @@ final class DeliverySchedule
         $slots = self::slots();
         if (! Insights::enabled() || config('insights.send_enabled') !== true || $slots === []) {
             $cleanup = $schedule->command('insights:prune')->timezone('UTC')->onOneServer()->withoutOverlapping(10);
-            if (self::frequentCleanup()) {
-                // Expire private visitor state even when there is no traffic or no credential.
-                $cleanup->everyFifteenMinutes();
-            } else {
-                $cleanup->dailyAt('02:15');
-            }
+            $cleanup->dailyAt('02:15');
 
             return;
         }

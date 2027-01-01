@@ -24,52 +24,33 @@ final class Transport
     }
 
     /** @param  array<string, mixed>  $payload */
-    public function send(array $payload, bool $archived = false): Delivery
+    public function send(array $payload): Delivery
     {
-        return $this->attempt($payload, $archived)->result;
+        return $this->attempt($payload)->result;
     }
 
-    /**
-     * @internal
-     *
-     * @param  array<string, mixed>  $payload
-     */
-    public function attempt(array $payload, bool $archived = false): DeliveryAttempt
+    /** @internal */
+    public function attempt(array $payload): DeliveryAttempt
     {
-        $destination = $this->destination(version: in_array($payload['schema_version'] ?? null, [1, 2, 3], true)
-            ? $payload['schema_version'] : null);
+        $destination = $this->destination();
         if ($destination === null) {
             return new DeliveryAttempt(Delivery::Unavailable);
         }
 
         try {
-            if (! Contract::valid($payload, $archived)) {
+            if (! Contract::valid($payload)) {
                 return new DeliveryAttempt(Delivery::Rejected);
             }
 
             // Empty dimensions and events must also be JSON objects.
-            if ($payload['schema_version'] >= 2) {
+            if ($payload['schema_version'] === 2) {
                 $payload['events'] = (object) $payload['events'];
-            }
-            if (($payload['measurement']['state'] ?? null) === 'complete') {
-                foreach (['browser_versions', 'conversions'] as $key) {
-                    $payload['measurement'][$key] = (object) $payload['measurement'][$key];
-                }
-            }
-            if (isset($payload['measurement']['analysis'])) {
-                $analysis = $payload['measurement']['analysis'];
-                $segments = array_map(static fn (array $group) => self::mapObjects([
-                    ...$group, 'conversions' => (object) $group['conversions'],
-                ]), $analysis['segments']);
-                $payload['measurement'] = [
-                    ...$payload['measurement'], 'analysis' => self::mapObjects([...$analysis, 'segments' => (object) $segments]),
-                ];
             }
             foreach (Contract::DIMENSIONS as $dimension) {
                 $payload[$dimension] = (object) $payload[$dimension];
             }
             $body = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-            if (strlen($body) > ($payload['schema_version'] >= 2 ? 2_097_152 : 16_384)) {
+            if (strlen($body) > ($payload['schema_version'] === 2 ? 2_097_152 : 16_384)) {
                 return new DeliveryAttempt(Delivery::Rejected);
             }
         } catch (Throwable) {
@@ -105,14 +86,52 @@ final class Transport
             : null;
     }
 
-    private static function mapObjects(array $row): array
+    /** @return list<string> Only IDs explicitly confirmed by this receiver for this batch. */
+    public function sendEvents(string $site, array $events): array
     {
-        $objects = [];
-        foreach (array_keys(AnalysisContract::MAPS) as $key) {
-            $objects[$key] = (object) $row[$key];
+        return $this->attemptEvents($site, $events)->acknowledged;
+    }
+
+    /** @internal */
+    public function attemptEvents(string $site, array $events): DeliveryAttempt
+    {
+        if (Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)
+            || $events === [] || count($events) > 100 || ! array_is_list($events)
+            || ($destination = $this->destination()) === null) {
+            return new DeliveryAttempt(Delivery::Retry);
         }
 
-        return array_replace($row, $objects);
+        try {
+            $ids = [];
+            foreach ($events as $event) {
+                if (! TrackingEvent::valid($event) || isset($ids[$event['id']])) {
+                    return new DeliveryAttempt(Delivery::Retry);
+                }
+                $ids[$event['id']] = true;
+            }
+            $body = json_encode(['schema_version' => 4, 'site' => $site, 'events' => $events], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $response = $this->post($destination, $body);
+            if (! $this->isJsonOk($response)) {
+                $result = $this->outcome($response);
+
+                return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null);
+            }
+            $reply = json_decode($response->body(), false, flags: JSON_THROW_ON_ERROR);
+            $ack = $reply->acknowledged ?? null;
+            if (! is_array($ack) || count((array) $reply) !== 1) {
+                return new DeliveryAttempt(Delivery::Retry);
+            }
+            foreach ($ack as $id) {
+                if (! is_string($id) || ! isset($ids[$id])) {
+                    return new DeliveryAttempt(Delivery::Retry);
+                }
+                unset($ids[$id]);
+            }
+
+            return new DeliveryAttempt($ids === [] ? Delivery::Accepted : Delivery::Retry, acknowledged: $ack);
+        } catch (Throwable) {
+            return new DeliveryAttempt(Delivery::Retry);
+        }
     }
 
     /** Explicit CLI diagnostic. Never claim or acknowledge a report, even when delivery is enabled. */
@@ -165,7 +184,7 @@ final class Transport
     }
 
     /** @return array{url: string, token: string, live: bool}|null */
-    private function destination(bool $check = false, ?int $version = null): ?array
+    private function destination(bool $check = false): ?array
     {
         if (! Insights::storageAllowed() || Insights::hasObsoleteLiveSwitch()) {
             return null;
@@ -174,7 +193,7 @@ final class Transport
             return null;
         }
 
-        $path = '/api/v'.($check ? 2 : ($version ?? Contract::version())).'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : 'daily');
+        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : (Contract::version() === 4 ? 'events' : 'daily'));
         $origin = config('insights.origin');
         if (app()->isProduction()) {
             if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()

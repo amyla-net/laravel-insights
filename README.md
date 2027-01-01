@@ -22,15 +22,9 @@ Use the project slug from the dashboard or omit `--project` to enter it interact
 
 Set `AMYLA_INSIGHTS_PROJECT`, verify the canonical site and refresh cached configuration. Run `php artisan insights:doctor` for local checks. With a configured receiver and credential, explicitly run `php artisan insights:doctor --connect` to verify access before turning on collection. Select a domain with `--site=example.com` for multi-site projects. [Connection checks](docs/operations.md#connection-checks) send no metrics.
 
-## Optional daily visitor estimates
+## Individual events under development
 
-The default schema remains v2. Legacy configurations retain v1. The [v3 setup guide](docs/operations.md#opting-into-v3) covers the optional local measurement tables, how to switch on a new UTC day and how to roll back. Publishing the migration alone leaves the protocol unchanged.
-
-With explicit v3 opt-in the application estimates visitors, sessions, bounces and duration for one site and UTC day at a time. A configured goal can also report converted visitors and one ordered funnel. Current-day reports contain only the existing daily totals and a pending flag. Small groups and unavailable estimates stay hidden after finalization.
-
-[Session analysis](docs/operations.md#optional-session-analysis) is a separate opt-in within v3. It adds entry and exit route patterns, assigned requests per UTC hour, distinct visitors per route and up to 16 explicitly selected groups. Review the exact traffic sources and campaign aliases before enabling it. An account can compare a campaign with a page selection only if the application has counted that combination.
-
-Review the new temporary pseudonymous data and your backup and logging policies before opting in. Keep cleanup running every 15 minutes even while sending is paused. Confirm that your receiver supports v3 first.
+The [v4 pilot](docs/operations.md#individual-events) records each eligible pageview and confirmed event separately, including a single visit. It needs an additional migration and a matching receiver. It also introduces a daily visitor pseudonym and optional campaign metadata. Review the data policy before testing. The defaults and daily reporting instructions below continue to apply to existing installations.
 
 ## Collection and delivery
 
@@ -40,7 +34,7 @@ Review the new temporary pseudonymous data and your backup and logging policies 
 | `true` | `false` | Store daily totals on the application server |
 | `true` | `true` | Store daily totals and allow the CLI to send pending reports |
 
-For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It sends changed UTC daily totals every 15 minutes when both switches are enabled. Remove any previous manual schedule first. Each site has its own stable minute. Set `AMYLA_INSIGHTS_QUEUE=true` only with a working asynchronous queue to spread starts within each minute. [Managed scheduling](docs/operations.md#scheduling-and-hibernation) also checks for due retries every minute. Each revision replaces the previous snapshot, and an unchanged day requires no request.
+For automatic delivery, enable `AMYLA_INSIGHTS_SCHEDULE=true` on a production application with a running Laravel scheduler. It staggers delivery per site every 15 minutes and checks failed deliveries every minute when both switches are enabled. Delayed queue jobs are optional. Remove any previous manual schedule first. Each revision replaces the previous snapshot, and an unchanged day requires no request.
 
 Pausing collection or delivery leaves existing totals and pending revisions in place. Keep [scheduled cleanup](docs/operations.md#scheduling-and-hibernation) running to enforce the 180-day retention window. Local and test environments only deliver to loopback.
 
@@ -100,13 +94,13 @@ The middleware accepts successful HTML GET navigations. It ignores common bots, 
 
 Reports contain independent totals by page, referring host, country, device and browser family, plus event counts. External referrers retain their full DNS host, including subdomains. Missing or internal referrers count as `direct`. Malformed or unavailable values become `other`. Only the country code or `other` enters the country totals.
 
-In v2 and v3, `AMYLA_INSIGHTS_COUNTRY_PROVIDER=auto` tries a trusted application attribute, an explicitly trusted proxy header and an optional local country database in that order. Headers are disabled by default. No database is bundled or fetched automatically. Without a usable source the view counts under `other`.
+In v2, `AMYLA_INSIGHTS_COUNTRY_PROVIDER=auto` tries a trusted application attribute, an explicitly trusted proxy header and an optional local country database in that order. Headers are disabled by default. No database is bundled or fetched automatically. Without a usable source the view counts under `other`.
 
 The [amyla/ip-lookup](https://packagist.org/packages/amyla/ip-lookup) dependency supplies the offline reader and deployment CLI. To enable local lookups, supply your own country MMDB or review the provider's license for your use case and run `vendor/bin/ip-lookup install iplocate` during deployment. Lookups stay on the application server. Use `attribute` to skip headers and IP lookups, or `off` to skip country detection. See [country sources and deployment](docs/operations.md#country-source).
 
-The package sets no tracking cookies. With v3, the application temporarily stores keyed visitor and page markers and session counters separately from the outbox. It does not store or send IP addresses, resolved URLs, query strings, raw user agents or form fields. Route metadata, event names, subdomains and small counts may still reveal sensitive information. Review collection, consent, retention and logging for your deployment.
+The package sets no tracking cookies. It does not store or send IP addresses, resolved URLs, query strings, raw user agents or form fields. Route metadata, event names, subdomains and small counts may still reveal sensitive information. Review collection, consent, retention and logging for your deployment.
 
-`AMYLA_INSIGHTS_DRIVER=database` uses Laravel's default connection. One outbox row holds the counters, revisions and delivery state for each environment, project, site and UTC day. Changing `CACHE_STORE` leaves that data intact. See [operations and wire contracts](docs/operations.md) for scheduling, concurrency, retries and recovery.
+`AMYLA_INSIGHTS_DRIVER=database` uses Laravel's default connection. One row holds the counters, revisions and delivery state for each environment, project, site and UTC day. Changing `CACHE_STORE` leaves that data intact. See [operations and wire contracts](docs/operations.md) for scheduling, concurrency, retries and recovery.
 
 ## Development
 
