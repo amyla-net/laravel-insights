@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix the project scope migration and rollback on MySQL, where schema changes commit the transaction implicitly. Applications keep their previously published migration files.
 - Support Laravel 13 from 13.25 alongside Laravel 12 from 12.66. Test both with PHP 8.4 and 8.5.
 - Guide migration publication with `insights:install` and verify local settings with `insights:doctor`. The explicit `--connect` option verifies project and site access without sending counters.
 - Add optional background delivery on a stable second per site every 15 minutes. Share up to 16 requests per run across due sites and give missed sites priority next time. Retry pending work during regular runs and honor `Retry-After`. Scheduling stays off by default and requires no queue worker.

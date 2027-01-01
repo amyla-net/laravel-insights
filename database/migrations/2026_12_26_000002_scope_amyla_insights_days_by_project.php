@@ -4,15 +4,28 @@ declare(strict_types=1);
 
 use Amyla\Insights\Contract;
 use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\MySqlConnection;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    private function changeSchema(Closure $change): void
+    {
+        // ALTER TABLE implicitly commits on MySQL, leaving nothing for Laravel to commit.
+        if (DB::connection() instanceof MySqlConnection) {
+            $change();
+
+            return;
+        }
+
+        DB::transaction($change);
+    }
+
     public function up(): void
     {
-        DB::transaction(function (): void {
+        $this->changeSchema(function (): void {
             $days = DB::table('amyla_insights_days')->useWritePdo();
             $existing = $days->exists();
             $project = Contract::project();
@@ -43,7 +56,7 @@ return new class extends Migration
 
     public function down(): void
     {
-        DB::transaction(function (): void {
+        $this->changeSchema(function (): void {
             if (DB::table('amyla_insights_days')->useWritePdo()->distinct()->count('project') > 1) {
                 throw new RuntimeException('Cannot remove project ownership from a shared outbox.');
             }

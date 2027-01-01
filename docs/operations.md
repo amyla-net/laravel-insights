@@ -59,6 +59,8 @@ Middleware and Artisan commands resolve the same `DailyReports` interface throug
 
 On PostgreSQL a repeat visit reads only the totals and revision under a row lock, then updates both. If two writers find no row, the unique key permits one insert. The other writer locks the resulting row and applies its own increment. SQLite ignores row locks, so the first operation remains an insert attempt to acquire a write lock before reading. All five breakdowns and the total change in one transaction. Concurrent requests for the same day still share a row. Monitor transaction time and lock waits under load.
 
+On MySQL, `ALTER TABLE` commits implicitly. Pause writers while applying or reverting the project scope migration. Package updates leave published migrations in place. If you have an older, pending copy of `*_scope_amyla_insights_days_by_project.php`, compare it with the package version before applying it. If an earlier run failed with `There is no active transaction`, check the table, keys and migration history before retrying. The schema changes may already have taken effect.
+
 ## Upgrading from 0.3
 
 Keep the existing project, sites and outbox. This version adds no database migration. Check pending revisions with `php artisan insights:status` before and after the upgrade. The installer recognises already published migrations even when Laravel changed their timestamps. If the migration set is partial, or the database contains an outbox with no corresponding files, it stops for manual review. Keep any application-specific middleware and exclusions.
