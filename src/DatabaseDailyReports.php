@@ -102,7 +102,7 @@ final class DatabaseDailyReports implements DailyReports
             $query = $this->row($site, $day);
             $locked = (clone $query)->select(['totals', 'revision'])->lockForUpdate();
             // SQLite ignores FOR UPDATE. Write first to avoid upgrading a shared read lock under contention.
-            $row = $query->getConnection()->getDriverName() === 'sqlite' ? null : $locked->first();
+            $row = DB::getDriverName() === 'sqlite' ? null : $locked->first();
             if ($row === null) {
                 if ($this->insert($site, $day, $first)) {
                     return;

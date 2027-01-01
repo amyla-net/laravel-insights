@@ -114,7 +114,7 @@ final class RequestClassifierTest extends TestCase
         {
             public bool $addressRequested = false;
 
-            public function ip(): ?string
+            public function ip(): string
             {
                 $this->addressRequested = true;
 

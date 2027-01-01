@@ -46,7 +46,10 @@ abstract class TestCase extends Orchestra
     protected function useCountryDatabase(): void
     {
         $path = tempnam(sys_get_temp_dir(), 'insights-country-');
-        $this->beforeApplicationDestroyed(static fn () => unlink($path));
+        $this->beforeApplicationDestroyed(static function () use ($path): void {
+            // This test owns the file returned by tempnam() above.
+            unlink($path); // nosemgrep: unlink-use
+        });
         file_put_contents($path, CountryDatabase::bytes());
         config(['insights.country_database' => $path]);
     }

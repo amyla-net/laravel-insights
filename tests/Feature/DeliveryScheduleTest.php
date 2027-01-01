@@ -78,12 +78,12 @@ final class DeliveryScheduleTest extends DatabaseTestCase
     public function test_failed_background_commands_leave_a_warning_when_the_scheduler_finishes_them(): void
     {
         $this->managedCommands(true);
-        Log::spy();
+        $log = Log::spy();
         foreach ($this->schedule() as $event) {
             $event->finish($this->app, 0);
             $event->finish($this->app, 1);
         }
-        Log::shouldHaveReceived('warning')->once()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
+        $log->shouldHaveReceived('warning')->once()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
     }
 
     private function sites(int $count): array

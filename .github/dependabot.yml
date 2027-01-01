@@ -1,4 +1,5 @@
 version: 2
+# Pause version PRs for both ecosystems. Dependabot alerts are managed in GitHub.
 updates:
   - package-ecosystem: composer
     directory: "/"
@@ -7,7 +8,7 @@ updates:
       day: monday
       time: "06:55"
       timezone: Europe/Berlin
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     cooldown:
       default-days: 7
       semver-patch-days: 3
@@ -30,7 +31,7 @@ updates:
       day: monday
       time: "06:55"
       timezone: Europe/Berlin
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     cooldown:
       default-days: 7
     allow:

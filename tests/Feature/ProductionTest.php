@@ -63,7 +63,8 @@ final class ProductionTest extends DatabaseTestCase
     {
         putenv($this->originalToken === false ? self::SECRET : self::SECRET.'='.$this->originalToken);
         if (is_file($this->environmentPath.'/.env')) {
-            unlink($this->environmentPath.'/.env');
+            // Only the fixture inside the private directory created in setUp().
+            unlink($this->environmentPath.'/.env'); // nosemgrep: unlink-use
         }
         rmdir($this->environmentPath);
         parent::tearDown();
