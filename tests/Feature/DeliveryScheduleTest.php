@@ -45,7 +45,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
     /** @return list<string> */
     private function managedCommands(bool $enabled): array
     {
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         config(['app.env' => 'production', 'app.debug' => false, 'insights.schedule' => $enabled,
             'insights.schema_version' => 4, 'insights.sites' => ['example.org']]);
         $schedule = app(Schedule::class);
@@ -64,7 +64,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $due = [];
         foreach (range(0, 59) as $minute) {
             $this->travelTo(now('UTC')->startOfHour()->addMinutes($minute));
-            foreach ($schedule->dueEvents($this->app) as $event) {
+            foreach ($schedule->dueEvents(app()) as $event) {
                 if ($event->command === $commands[0]) {
                     $due[] = $minute;
                 }
@@ -83,8 +83,8 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->managedCommands(true);
         $log = Log::spy();
         foreach ($this->schedule() as $event) {
-            $event->finish($this->app, 0);
-            $event->finish($this->app, 1);
+            $event->finish(app(), 0);
+            $event->finish(app(), 1);
         }
         $log->shouldHaveReceived('warning')->once()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
     }
@@ -99,7 +99,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
     {
         config(['insights.schedule' => true]);
         $this->assertSame([], $this->schedule());
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         config(['app.env' => 'production', 'app.debug' => false, 'insights.schedule' => false]);
         $this->assertSame([], $this->schedule());
         config(['insights.schedule' => true, 'insights.sites' => $this->sites(32)]);
@@ -108,6 +108,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->assertCount(count(DeliverySchedule::slots()), $events);
         foreach ($events as $index => $event) {
             $minute = array_keys(DeliverySchedule::slots())[$index];
+            $this->assertIsString($event->command);
             $this->assertStringContainsString('insights:dispatch '.$minute, $event->command);
             $this->assertTrue($event->withoutOverlapping);
             $this->assertTrue($event->runInBackground);
@@ -123,6 +124,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             config([$setting => false]);
             $paused = $this->schedule();
             $this->assertCount(1, $paused);
+            $this->assertIsString($paused[0]->command);
             $this->assertStringContainsString('insights:prune', $paused[0]->command);
             $this->assertSame('15 2 * * *', $paused[0]->expression);
             config([$setting => true]);

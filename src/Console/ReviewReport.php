@@ -17,6 +17,11 @@ final class ReviewReport extends Command
     {
         $site = $this->argument('site');
         $day = $this->argument('date');
+        if (! is_string($site) || ! is_string($day)) {
+            $this->error('Provide a site and a UTC date.');
+
+            return self::INVALID;
+        }
         $changed = match ($this->argument('action')) {
             'retry' => $reports->unblock($site, $day),
             'zero' => $reports->markZero($site, $day),

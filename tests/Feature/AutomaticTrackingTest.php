@@ -14,13 +14,14 @@ use Amyla\IpLookup\CountryLookup;
 use Illuminate\Http\Client\Request as Outgoing;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use RuntimeException;
 use Tests\DatabaseTestCase;
 use Tests\Fixtures\CountryDatabase;
 
-/** @phpstan-import-type Payload from DailyReports */
+/** @phpstan-import-type EventPayload from DailyReports */
 final class AutomaticTrackingTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -52,10 +53,16 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         })->middleware(TrackPageview::class);
     }
 
-    /** @return Payload|array{} */
+    /** @return EventPayload */
     private function payload(): array
     {
-        return iterator_to_array(app(DailyReports::class)->claim(1))[0]['payload'];
+        $claims = iterator_to_array(app(DailyReports::class)->claim(1));
+        $this->assertCount(1, $claims);
+        $payload = $claims[0]['payload'];
+        $this->assertTrue(Contract::valid($payload));
+        $this->assertSame(2, $payload['schema_version']);
+
+        return $payload;
     }
 
     public function test_default_sites_templates_and_unexpected_referrals_keep_no_parameter_values(): void
@@ -74,7 +81,7 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         $this->assertSame(['news.unexpected.es' => 1, 'direct' => 1, 'other' => 1], $payload['referrers']);
         $this->assertSame(['ES' => 2, 'other' => 1], $payload['countries']);
         $this->assertSame([], $payload['events']);
-        $this->assertStringNotContainsString('private', json_encode($payload));
+        $this->assertStringNotContainsString('private', json_encode($payload, JSON_THROW_ON_ERROR));
         Http::assertNothingSent();
     }
 
@@ -86,15 +93,15 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         mkdir(dirname($path), 0700, true);
 
         try {
-            $this->app->useStoragePath($base.'/storage');
+            app()->useStoragePath($base.'/storage');
             config(['insights.country_database' => null]);
             file_put_contents($path, CountryDatabase::bytes());
             $this->withServerVariables(['REMOTE_ADDR' => '8.8.8.8'])->get('https://example.org/offers/item')->assertOk();
             $this->assertSame(['JP' => 1], $this->payload()['countries']);
             Http::assertNothingSent();
         } finally {
-            $this->app->useStoragePath($storage);
-            $this->app['files']->deleteDirectory($base);
+            app()->useStoragePath($storage);
+            File::deleteDirectory($base);
         }
     }
 
@@ -123,7 +130,7 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         Http::assertSentCount(1);
         Http::assertSent(fn (Outgoing $request) => $request->data() === $payload);
         $row = json_encode(DB::table('amyla_insights_days')->first(), JSON_THROW_ON_ERROR);
-        $outgoing = Http::recorded()->first()[0];
+        $outgoing = Http::recorded()->sole()[0];
         $wire = json_encode([$outgoing->headers(), $outgoing->body()], JSON_THROW_ON_ERROR);
         foreach (['1.1.1.1', '8.8.8.8', '2001:4860:4860::8888', '192.168.1.1'] as $ip) {
             $this->assertStringNotContainsString($ip, $row);

@@ -50,7 +50,7 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
     {
         Cache::expects('get')->andReturn($cached);
 
-        $this->assertSame($expected, DeliveryRun::heartbeatAt('example.org', now()->timestamp));
+        $this->assertSame($expected, DeliveryRun::heartbeatAt('example.org', now()->getTimestamp()));
     }
 
     public function test_heartbeat_waits_six_hours_and_obeys_the_site_slot_even_with_http_latency(): void
@@ -122,7 +122,7 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
         $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         config(['insights.send_enabled' => true]);
         $this->append(1);
-        DB::table(EventOutbox::TABLE)->update(['available_at' => now()->addHour()->timestamp]);
+        DB::table(EventOutbox::TABLE)->update(['available_at' => now()->addHour()->getTimestamp()]);
         $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertNothingSent();
         DB::table(EventOutbox::TABLE)->delete();
@@ -170,7 +170,7 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
         $this->pendingCommand('insights:send --limit=1')->assertSuccessful();
         $first = Http::recorded()[0][0];
         $this->assertLessThanOrEqual(524288, strlen($first->body()));
-        $this->assertGreaterThan(524288, strlen($first->body()) + strlen(json_encode($events[0], JSON_UNESCAPED_SLASHES)) + 1);
+        $this->assertGreaterThan(524288, strlen($first->body()) + strlen(json_encode($events[0], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) + 1);
         $this->assertSame(1000 - count($first['events']), DB::table(EventOutbox::TABLE)->whereNull('lease')->where('available_at', 0)->where('failures', 0)->count());
         $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
@@ -205,7 +205,7 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
         $this->pendingCommand('insights:dispatch 1')->assertFailed();
         Http::assertSentCount(13);
         $this->assertSame([$ids[0]], DB::table(EventOutbox::TABLE)->pluck('event_id')->all());
-        $this->assertGreaterThan(now()->timestamp, DB::table(EventOutbox::TABLE)->value('available_at'));
+        $this->assertGreaterThan(now()->getTimestamp(), DB::table(EventOutbox::TABLE)->value('available_at'));
     }
 
     #[TestWith([429])]

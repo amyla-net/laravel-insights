@@ -37,12 +37,21 @@ final class InstallationTest extends TestCase
         parent::tearDown();
     }
 
+    /** @return list<string> */
+    private function publishedMigrations(): array
+    {
+        $files = glob($this->directory.'/migrations/*.php');
+        $this->assertIsArray($files);
+
+        return $files;
+    }
+
     public function test_event_outbox_requires_one_extra_migration_and_is_idempotent(): void
     {
         config(['insights.project' => 'example-shop', 'app.url' => 'https://shop.example.org', 'insights.schema_version' => 4]);
         $this->pendingCommand('insights:install --events')->assertSuccessful();
         $this->pendingCommand('insights:install --events')->assertSuccessful();
-        $files = glob($this->directory.'/migrations/*.php');
+        $files = $this->publishedMigrations();
         $this->assertCount(3, $files);
         foreach ($files as $file) {
             (require $file)->up();
@@ -60,7 +69,8 @@ final class InstallationTest extends TestCase
         $this->pendingCommand('migrate')->assertSuccessful();
         $migrator = app('migrator');
         $history = $migrator->getRepository()->getRan();
-        $this->assertStringEndsWith('_create_amyla_insights_events_table', end($history));
+        $this->assertTrue($history !== []);
+        $this->assertStringEndsWith('_create_amyla_insights_events_table', $history[array_key_last($history)]);
 
         if ($pending) {
             config(['insights.enabled' => true]);
@@ -90,7 +100,7 @@ final class InstallationTest extends TestCase
     {
         Schema::create(EventOutbox::TABLE, fn ($table) => $table->id());
         $this->pendingCommand('insights:install --project=example-shop --events')->assertFailed();
-        $this->assertSame([], glob($this->directory.'/migrations/*.php'));
+        $this->assertSame([], $this->publishedMigrations());
     }
 
     public function test_interactive_install_publishes_once_without_enabling_or_migrating(): void
@@ -101,7 +111,7 @@ final class InstallationTest extends TestCase
             ->expectsOutputToContain('AMYLA_INSIGHTS_PROJECT=example-shop')
             ->assertSuccessful();
 
-        $files = glob($this->directory.'/migrations/*.php');
+        $files = $this->publishedMigrations();
         $this->assertCount(2, $files);
         $this->assertStringEndsWith('_create_amyla_insights_days_table.php', $files[0]);
         $this->assertStringEndsWith('_scope_amyla_insights_days_by_project.php', $files[1]);
@@ -110,7 +120,7 @@ final class InstallationTest extends TestCase
         $this->travel(1)->minute();
         $this->pendingCommand('insights:install --project=example-shop --config')->assertSuccessful();
         $this->assertSame('custom', file_get_contents($this->directory.'/config/insights.php'));
-        $this->assertSame($files, glob($this->directory.'/migrations/*.php'));
+        $this->assertSame($files, $this->publishedMigrations());
         $this->assertFalse(Schema::hasTable('amyla_insights_days'));
         $this->assertFalse(Insights::enabled());
         $this->assertFalse(config('insights.send_enabled'));
@@ -132,7 +142,7 @@ final class InstallationTest extends TestCase
         Http::fake();
         config(['insights.project' => 'example-shop', 'app.url' => 'https://shop.example.org']);
         $this->pendingCommand('insights:install')->assertSuccessful();
-        $files = glob($this->directory.'/migrations/*.php');
+        $files = $this->publishedMigrations();
         foreach ($files as $file) {
             (require $file)->up();
         }
@@ -143,7 +153,7 @@ final class InstallationTest extends TestCase
         config(['insights.enabled' => false]);
         $this->pendingCommand('insights:install')->assertSuccessful();
         $this->pendingCommand('insights:doctor')->expectsOutput('Managed schedule: off')->assertSuccessful();
-        $this->assertSame($files, glob($this->directory.'/migrations/*.php'));
+        $this->assertSame($files, $this->publishedMigrations());
         $this->assertEquals($before, DB::table('amyla_insights_days')->sole());
         $this->assertCount(1, $reports->pending());
         Http::assertNothingSent();
@@ -157,10 +167,10 @@ final class InstallationTest extends TestCase
         $this->pendingCommand('insights:install --project=another-site')->assertFailed();
         Schema::create('amyla_insights_days', fn ($table) => $table->id());
         $this->pendingCommand('insights:install')->assertFailed();
-        $this->assertSame([], glob($path.'*.php'));
+        $this->assertSame([], $this->publishedMigrations());
         Schema::drop('amyla_insights_days');
         touch($path.'2026_01_01_010203_create_amyla_insights_days_table.php');
         $this->pendingCommand('insights:install')->assertFailed();
-        $this->assertCount(1, glob($path.'*.php'));
+        $this->assertCount(1, $this->publishedMigrations());
     }
 }

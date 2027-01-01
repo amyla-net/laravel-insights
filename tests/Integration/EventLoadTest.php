@@ -45,7 +45,7 @@ final class EventLoadTest extends TestCase
         config(['insights.schedule' => true]);
         $site = config('insights.sites')[0];
         $offset = DeliverySchedule::offset(config('insights.project'), $site);
-        $target = (intdiv(now('UTC')->timestamp, 900) - 1) * 900 + $offset;
+        $target = (intdiv(now('UTC')->getTimestamp(), 900) - 1) * 900 + $offset;
         $slot = intdiv($offset, 60);
         $this->travelTo(now('UTC')->setTimestamp($target - 21600));
         $this->pendingCommand("insights:dispatch $slot")->assertSuccessful();
@@ -71,7 +71,7 @@ final class EventLoadTest extends TestCase
             ], range(1, 500)));
         }
         $transport = app(Transport::class);
-        $run = new DeliveryRun([$site => now('UTC')->timestamp]);
+        $run = new DeliveryRun([$site => now('UTC')->getTimestamp()]);
         $times = [];
         $base = memory_get_usage();
         memory_reset_peak_usage();

@@ -35,7 +35,7 @@ final class ContractTest extends TestCase
             ['devices' => null],
             ['email' => null],
         ] as $invalid) {
-            $this->assertFalse(Contract::valid(array_replace($sample, $invalid)), json_encode($invalid));
+            $this->assertFalse(Contract::valid(array_replace($sample, $invalid)), json_encode($invalid, JSON_THROW_ON_ERROR));
         }
     }
 }

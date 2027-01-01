@@ -10,6 +10,7 @@ use Amyla\Insights\Delivery;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 use LogicException;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\DatabaseTestCase;
 
 /** @phpstan-import-type Claim from DailyReports */
@@ -65,7 +66,7 @@ final class DailyReportsTest extends DatabaseTestCase
         }
 
         $this->assertStringStartsWith('insert ', $queries[0]['query']);
-        $this->assertSame(2, $this->nextClaim()['payload']['views']);
+        $this->assertSame(2, $this->nextClaim()['payload']['views'] ?? null);
     }
 
     public function test_new_visits_during_delivery_remain_pending_after_the_first_acknowledgement(): void
@@ -116,7 +117,7 @@ final class DailyReportsTest extends DatabaseTestCase
         foreach ($this->reports->claim(5, true) as $claim) {
             $active = DB::table('amyla_insights_days')->whereNotNull('lease')->sole();
             $this->assertSame($claim['lease'], $active->lease);
-            $this->assertSame(120, $active->available_at - now('UTC')->timestamp);
+            $this->assertSame(120, $active->available_at - now('UTC')->getTimestamp());
             $this->travel(30)->seconds();
             $this->reports->settle($claim, Delivery::Accepted);
             $delivered++;
@@ -159,7 +160,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $original = $claim['payload'];
         foreach ([60, 120, 240, 480, 960, 1920, 3600, 3600] as $i => $maximum) {
             $this->reports->settle($claim, $i === 0 ? Delivery::Unavailable : Delivery::Retry);
-            $seconds = DB::table('amyla_insights_days')->value('available_at') - now('UTC')->timestamp;
+            $seconds = DB::table('amyla_insights_days')->value('available_at') - now('UTC')->getTimestamp();
             $this->assertGreaterThanOrEqual(intdiv($maximum, 2), $seconds);
             $this->assertLessThanOrEqual($maximum, $seconds);
             $this->travel($seconds - 1)->seconds();
@@ -180,7 +181,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports->record('example.org', self::PREVIOUS);
         $this->reports->settle($this->nextClaim(), Delivery::Retry, 7200);
         $available = DB::table('amyla_insights_days')->value('available_at');
-        $seconds = $available - now('UTC')->timestamp;
+        $seconds = $available - now('UTC')->getTimestamp();
         $this->assertGreaterThanOrEqual(7200, $seconds);
         $this->assertLessThanOrEqual(7230, $seconds);
         $this->reports->record('example.com', self::DAY);
@@ -217,7 +218,7 @@ final class DailyReportsTest extends DatabaseTestCase
         foreach ($this->pending() as $claim) {
             $this->reports->settle($claim, Delivery::Retry, $claim['site'] === 'example.org' ? 100 : 200);
         }
-        $through = now('UTC')->timestamp + 240;
+        $through = now('UTC')->getTimestamp() + 240;
         $this->assertSame(['example.org', 'example.com'], array_keys($this->reports->pendingSites(Contract::sites(), $through)));
         config(['insights.enabled' => false]);
         $this->assertSame([], $this->reports->pendingSites(Contract::sites(), $through));
@@ -228,7 +229,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports->record('example.org', self::DAY);
         $this->reports->settle($this->nextClaim(), Delivery::Retry, PHP_INT_MAX);
         $this->travel(179)->days();
-        $this->assertSame([], $this->reports->pendingSites(Contract::sites(), now('UTC')->timestamp));
+        $this->assertSame([], $this->reports->pendingSites(Contract::sites(), now('UTC')->getTimestamp()));
         $this->assertSame([], $this->pending());
         $this->travel(1)->day();
         $this->assertSame(1, $this->reports->prune());
@@ -266,6 +267,7 @@ final class DailyReportsTest extends DatabaseTestCase
 
         $zero = $this->nextClaim();
         $this->assertTrue(Contract::valid($zero['payload']));
+        $this->assertSame(1, $zero['payload']['schema_version']);
         $this->assertSame(0, $zero['payload']['views']);
         $this->assertSame(0, $zero['payload']['contacts']);
         $this->reports->settle($zero, Delivery::Accepted);
@@ -273,7 +275,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertFalse($this->reports->markZero('example.com', self::PREVIOUS));
         $updated = $this->nextClaim();
         $this->assertSame(2, $updated['revision']);
-        $this->assertSame(1, $updated['payload']['views']);
+        $this->assertSame(1, $updated['payload']['views'] ?? null);
     }
 
     public function test_the_utc_retention_window_and_pruning_are_environment_scoped(): void
@@ -282,11 +284,11 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertSame($oldest, Contract::earliest());
         $this->reports->record('example.com', $oldest);
         $this->reports->record('example.com', self::DAY);
-        $this->app['env'] = 'local';
+        app()->instance('env', 'local');
         config(['app.env' => 'local']);
         $this->assertSame([], $this->pending());
         $this->reports->record('example.com', $oldest, self::PAGE);
-        $this->app['env'] = 'testing';
+        app()->instance('env', 'testing');
         config(['app.env' => 'testing']);
         $this->assertSame(0, $this->reports->prune());
 
@@ -307,7 +309,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertSame([], $this->pending());
         $this->assertDatabaseHas('amyla_insights_days', ['revision' => 1]);
         config(['insights.enabled' => true]);
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         $this->reports->record('example.org', self::DAY);
         $this->assertFalse($this->reports->markZero('example.org', self::PREVIOUS));
         $this->assertSame([], $this->pending());
@@ -349,6 +351,24 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertSame([], $claim['payload']);
     }
 
+    #[TestWith([1, 'contacts'])]
+    #[TestWith([2, 'events'])]
+    public function test_missing_stored_counters_cannot_be_sent_or_recreated_by_an_increment(int $version, string $counter): void
+    {
+        config(['insights.schema_version' => $version]);
+        $events = $version === 2 ? ['signup'] : [];
+        $this->reports->record('example.org', self::DAY, events: $events);
+        $row = DB::table('amyla_insights_days');
+        $totals = json_decode($row->value('totals'), true, flags: JSON_THROW_ON_ERROR);
+        unset($totals[$counter]);
+        $row->update(['totals' => json_encode($totals, JSON_THROW_ON_ERROR)]);
+
+        $this->assertSame([], $this->nextClaim()['payload']);
+        $this->expectException(LogicException::class);
+        $this->expectExceptionMessage('Invalid daily totals.');
+        $this->reports->record('example.org', self::DAY, events: $events);
+    }
+
     public function test_counter_overflow_rolls_back_without_advancing_the_revision(): void
     {
         $this->reports->record('example.org', self::DAY);
@@ -363,7 +383,7 @@ final class DailyReportsTest extends DatabaseTestCase
         } catch (LogicException) {
             $claim = $this->nextClaim();
             $this->assertSame(1, $claim['revision']);
-            $this->assertSame(4_294_967_295, $claim['payload']['contacts']);
+            $this->assertSame(4_294_967_295, $claim['payload']['contacts'] ?? null);
         }
     }
 }

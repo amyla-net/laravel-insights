@@ -35,10 +35,10 @@ final class DispatchReports extends Command
     private function inWindow(int $at): bool
     {
         // Wait only in the background command, without a lease or an open transaction.
-        if (Date::now('UTC')->timestamp < $at) {
+        if (Date::now('UTC')->getTimestamp() < $at) {
             Sleep::until($at);
         }
-        $now = Date::now('UTC')->timestamp;
+        $now = Date::now('UTC')->getTimestamp();
 
         return $now >= $at && $now < $at + 60;
     }
@@ -51,10 +51,13 @@ final class DispatchReports extends Command
 
         $minute = Date::now('UTC')->startOfMinute();
         $project = Contract::project();
+        $slot = $this->argument('slot');
+        if ($project === null || (! is_string($slot) && ! is_int($slot))) {
+            return self::INVALID;
+        }
         $environment = app()->environment();
         $version = Contract::version();
         $outbox = $version === 4 ? app(EventOutbox::class) : $reports;
-        $slot = $this->argument('slot');
         $configured = DeliverySchedule::slots()[$slot] ?? [];
         if ($configured === []) {
             return self::INVALID;
@@ -68,14 +71,15 @@ final class DispatchReports extends Command
         }
 
         // A pause may expire between the start of this minute and a site's target second.
-        $available = $outbox->pendingSites($configured, $minute->timestamp + 59);
+        $minuteStart = $minute->getTimestamp();
+        $available = $outbox->pendingSites($configured, $minuteStart + 59);
         if ($version === 4) {
             foreach ($configured as $site) {
-                $target = $minute->timestamp + DeliverySchedule::offset($project, $site) % 60;
+                $target = $minuteStart + DeliverySchedule::offset($project, $site) % 60;
                 $available[$site] ??= DeliveryRun::heartbeatAt($site, $target);
             }
         }
-        $plan = DeliverySchedule::plan($project, $available, $minute->timestamp);
+        $plan = DeliverySchedule::plan($project, $available, $minuteStart);
         if ($plan === []) {
             return self::SUCCESS;
         }
@@ -138,7 +142,7 @@ final class DispatchReports extends Command
             }
             // Rotate the extra turns when only part of the next round will fit.
             if (count($next) > $remaining) {
-                $start = intdiv($minute->timestamp, 900) % count($next);
+                $start = intdiv($minuteStart, 900) % count($next);
                 $next = array_slice($next, $start) + array_slice($next, 0, $start);
             }
             $round = $next;

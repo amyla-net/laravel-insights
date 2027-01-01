@@ -208,7 +208,7 @@ final class RequestClassifier
             return in_array($country, Contract::countries(), true) ? $country : 'other';
         }
 
-        if ($this->usableCountry($country)) {
+        if ($country !== null && $this->usableCountry($country)) {
             return $country;
         }
         if ($provider !== 'auto') {
@@ -231,9 +231,9 @@ final class RequestClassifier
         }
     }
 
-    private function usableCountry(?string $code): bool
+    private function usableCountry(string $code): bool
     {
-        return $code !== null && Contract::country($code) && ! in_array($code, ['XX', 'ZZ'], true);
+        return Contract::country($code) && ! in_array($code, ['XX', 'ZZ'], true);
     }
 
     private function proxyCountry(Request $request): ?string
@@ -257,7 +257,7 @@ final class RequestClassifier
 
             $values = $request->headers->all($name);
             $code = count($values) === 1 && is_string($values[0] ?? null) ? strtoupper($values[0]) : null;
-            if ($this->usableCountry($code)) {
+            if ($code !== null && $this->usableCountry($code)) {
                 return $code;
             }
         }
@@ -313,13 +313,18 @@ final class RequestClassifier
         }
         $forwarded = $request->headers->all('X-Forwarded-For');
         $trusted = $request->isFromTrustedProxy();
-        if ($trusted !== (count($forwarded) === 1) || count($forwarded) > 1) {
+        $expected = $peer;
+        if ($trusted) {
+            if (count($forwarded) !== 1 || ! is_string($forwarded[0] ?? null)) {
+                return null;
+            }
+            $expected = trim($forwarded[0]);
+        } elseif ($forwarded !== []) {
             return null;
         }
         $address = $request->ip();
         if (! filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_GLOBAL_RANGE)
-            || $address !== ($trusted ? trim($forwarded[0]) : $peer)
-            || ($trusted && $address === $peer)) {
+            || $address !== $expected || ($trusted && $address === $peer)) {
             return null;
         }
         foreach (['CF-Connecting-IP', 'True-Client-IP', 'X-Real-IP'] as $header) {
@@ -329,7 +334,9 @@ final class RequestClassifier
             }
         }
 
-        return inet_pton($address);
+        $packed = inet_pton($address);
+
+        return $packed === false ? null : $packed;
     }
 
     private function device(string $agent): string

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Integration;
 
+use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\Delivery;
 use Amyla\Insights\DeliveryBudget;
@@ -96,7 +97,7 @@ final class DatabaseTest extends IntegrationTestCase
                 $visit();
                 $other = $claims()[0];
                 $this->assertSame(2, $other['revision']);
-                $this->assertSame($other['revision'], $other['payload']['events']['signup']);
+                $this->assertSame($other['revision'], $other['payload']['events']['signup'] ?? null);
                 $visit();
                 $reports->settle($other, Delivery::Accepted);
             });
@@ -108,7 +109,7 @@ final class DatabaseTest extends IntegrationTestCase
             $this->assertSame([], $claims());
             $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'failures' => 1]);
             $this->travel(631)->seconds();
-            $this->assertSame(3, $claims()[0]['payload']['events']['signup']);
+            $this->assertSame(3, $claims()[0]['payload']['events']['signup'] ?? null);
         } finally {
             $scope->down();
             $migration->down();
@@ -118,11 +119,13 @@ final class DatabaseTest extends IntegrationTestCase
     public function test_competing_event_senders_only_send_the_original_id_once_and_keep_a_concurrent_insert(): void
     {
         $this->connect(4);
+        $this->freezeTime();
         config(['insights.send_enabled' => true, 'insights.token' => 'web_'.str_repeat('c', 64)]);
         $events = require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php';
         $events->up();
         try {
             Insights::recordEvent('first', 'example.org');
+            $this->travel(90)->seconds();
             $send = fn () => app(EventOutbox::class)->send(app(Transport::class), 1, ['example.org']);
             $this->competeOnce(function () use ($send): void {
                 $this->assertTrue($send());
@@ -134,6 +137,10 @@ final class DatabaseTest extends IntegrationTestCase
             });
             $this->assertTrue($send());
             Http::assertSentCount(1);
+            $meta = Http::recorded()->sole()[0]['meta'];
+            $this->assertSame(1, $meta['pending_before']);
+            $this->assertSame(0, $meta['retry_pending']);
+            $this->assertSame(90, $meta['oldest_pending_age_seconds']);
             $this->assertDatabaseCount(EventOutbox::TABLE, 1);
             $remaining = json_decode(DB::table(EventOutbox::TABLE)->value('payload'), true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame('second', $remaining['name']);
@@ -266,7 +273,7 @@ final class DatabaseTest extends IntegrationTestCase
             }
             $this->assertSame([true, true, true, true], $results);
             $store = $version === 4 ? app(EventOutbox::class) : app(DailyReports::class);
-            $this->assertSame(['example.org' => 0], $store->pendingSites(['example.org'], now('UTC')->timestamp));
+            $this->assertSame(['example.org' => 0], $store->pendingSites(['example.org'], now('UTC')->getTimestamp()));
             if ($version === 4) {
                 $this->assertTrue(DB::connection('lab')->getSchemaBuilder()->hasIndex(EventOutbox::TABLE, DB::getTablePrefix().'insights_events_due'));
                 $this->assertDatabaseCount(EventOutbox::TABLE, 40);
@@ -277,12 +284,15 @@ final class DatabaseTest extends IntegrationTestCase
             $claims = iterator_to_array(app(DailyReports::class)->claim(10));
             $this->assertCount(1, $claims);
             $this->assertSame(40, $claims[0]['revision']);
-            $this->assertSame(40, $claims[0]['payload']['views']);
-            $this->assertSame(20, $claims[0]['payload']['pages'][$home]);
-            $this->assertSame(20, $claims[0]['payload']['pages'][$second]);
+            $payload = $claims[0]['payload'];
+            $this->assertTrue(Contract::valid($payload));
+            $this->assertSame($version, $payload['schema_version']);
+            $this->assertSame(40, $payload['views']);
+            $this->assertSame(20, $payload['pages'][$home]);
+            $this->assertSame(20, $payload['pages'][$second]);
 
-            if ($version === 2) {
-                $this->assertSame(['article.read' => 40], $claims[0]['payload']['events']);
+            if ($payload['schema_version'] === 2) {
+                $this->assertSame(['article.read' => 40], $payload['events']);
             }
 
             DB::enableQueryLog();

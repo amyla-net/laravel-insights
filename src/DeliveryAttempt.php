@@ -21,7 +21,7 @@ final readonly class DeliveryAttempt
 
     public static function paused(): bool
     {
-        return self::pausedUntil() > Date::now('UTC')->timestamp;
+        return self::pausedUntil() > Date::now('UTC')->getTimestamp();
     }
 
     public static function pausedUntil(): int
@@ -41,7 +41,7 @@ final readonly class DeliveryAttempt
         }
         try {
             $key = self::key();
-            $until = Date::now('UTC')->ceilSecond()->timestamp + min($this->retryAfter, 180 * 86400);
+            $until = Date::now('UTC')->ceilSecond()->getTimestamp() + min($this->retryAfter, 180 * 86400);
             Cache::lock($key.':lock', 5)->block(1, static function () use ($key, $until): void {
                 if ($until > (int) Cache::get($key, 0)) {
                     Cache::put($key, $until, Date::createFromTimestampUTC($until));

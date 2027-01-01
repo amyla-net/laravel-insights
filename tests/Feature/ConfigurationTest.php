@@ -10,6 +10,7 @@ use Amyla\Insights\DatabaseDailyReports;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use InvalidArgumentException;
@@ -23,7 +24,7 @@ final class ConfigurationTest extends DatabaseTestCase
         $this->assertSame('database', config('insights.driver'));
         $this->assertInstanceOf(DatabaseDailyReports::class, app(DailyReports::class));
         app(DailyReports::class)->record('example.org', $this->sample()['date']);
-        $this->app['cache']->flush();
+        Cache::flush();
         $this->assertCount(1, app(DailyReports::class)->pending());
     }
 

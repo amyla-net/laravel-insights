@@ -36,13 +36,14 @@ final class SendReports extends Command
             return self::INVALID;
         }
 
+        $completed = $this->option('completed') === true;
         $sites = null;
         if (($group = $this->option('group')) !== null) {
             $index = filter_var($group, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
             $configured = array_unique(Contract::sites());
             sort($configured, SORT_STRING);
             $sites = $index === false ? null : (array_chunk($configured, 16)[$index - 1] ?? null);
-            if ($sites === null || $this->option('completed')) {
+            if ($sites === null || $completed) {
                 $this->error('Use a configured schedule group without --completed.');
 
                 return self::INVALID;
@@ -62,7 +63,7 @@ final class SendReports extends Command
 
         $batch = new DeliveryBatch($reports, $transport);
 
-        $ok = $batch->send($limit, $sites, completed: $this->option('completed'), output: $this->line(...));
+        $ok = $batch->send($limit, $sites, completed: $completed, output: $this->line(...));
         if ($transport->budget->deferred) {
             $this->warn('Project request budget unavailable. Unsent data remains pending.');
         }

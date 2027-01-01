@@ -54,7 +54,7 @@ final class DoctorTest extends DatabaseTestCase
             ->push([...$connected, 'project' => 'other'])
             ->push([...$connected, 'site' => 'other.test'])
             ->push([...$connected, 'extra' => 'private-debug-text'])
-            ->push(json_encode($connected))
+            ->push(json_encode($connected, JSON_THROW_ON_ERROR))
             ->push($connected, 302)
             ->push($connected, 401)
             ->push($connected, 429)

@@ -9,7 +9,6 @@ use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Http\Middleware\TrackPageview;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 use Tests\DatabaseTestCase;
 
@@ -57,10 +56,12 @@ final class EventLabTest extends DatabaseTestCase
             ->get("https://$site/article/test?utm_source=news", ['User-Agent' => 'Mozilla/5.0 (iPad) Version/18.0 Safari/604.1'])
             ->assertOk();
         $this->assertDatabaseCount(EventOutbox::TABLE, 1);
-        $event = json_decode(DB::table(EventOutbox::TABLE)->value('payload'), true, flags: JSON_THROW_ON_ERROR);
+        $event = $this->storedEvents()[0];
+        $this->assertSame('pageview', $event['type']);
         // Model a crash after the HTTP reply and before local settlement.
         $this->assertSame([$event['id']], $transport->sendEvents($site, [$event]));
-        $this->assertSame([], $transport->sendEvents($site, [array_replace($event, ['country' => 'FR'])]));
+        $event['country'] = 'FR';
+        $this->assertSame([], $transport->sendEvents($site, [$event]));
         $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }

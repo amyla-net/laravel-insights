@@ -29,6 +29,14 @@ final class RequestClassifierTest extends TestCase
         return new Response('Example', $status, ['Content-Type' => $type]);
     }
 
+    private function country(Request $request): string
+    {
+        $page = (new RequestClassifier)->page($request, $this->html());
+        $this->assertNotNull($page);
+
+        return $page['countries'];
+    }
+
     public function test_returns_only_contract_buckets_and_uses_the_named_route_not_the_url(): void
     {
         $request = $this->visit('https://www.example.com/private/path?email=private@example.org', 'products.index');
@@ -48,9 +56,9 @@ final class RequestClassifierTest extends TestCase
         ], $classifier->page($request, $this->html()));
 
         config(['insights.country_attribute' => 'resolved_country']);
-        $this->assertSame('PH', $classifier->page($request, $this->html())['countries']);
+        $this->assertSame('PH', $this->country($request));
         $request->attributes->set('resolved_country', 'private');
-        $this->assertSame('other', $classifier->page($request, $this->html())['countries']);
+        $this->assertSame('other', $this->country($request));
     }
 
     public function test_referrers_require_a_domain_boundary_and_do_not_reveal_unlisted_hosts(): void
@@ -68,7 +76,7 @@ final class RequestClassifierTest extends TestCase
             'private' => 'other',
         ] as $url => $expected) {
             $request->headers->set('Referer', $url);
-            $this->assertSame($expected, (new RequestClassifier)->page($request, $this->html())['referrers'], $url);
+            $this->assertSame($expected, (new RequestClassifier)->page($request, $this->html())['referrers'] ?? null, $url);
         }
     }
 
@@ -77,7 +85,7 @@ final class RequestClassifierTest extends TestCase
         $request = $this->visit();
         $request->server->set('REMOTE_ADDR', '1.1.1.1');
         config(['insights.countries' => ['AU']]);
-        $this->assertSame('other', (new RequestClassifier)->page($request, $this->html())['countries']);
+        $this->assertSame('other', $this->country($request));
         $this->assertFalse(app()->resolved(CountryLookup::class));
     }
 
@@ -90,15 +98,14 @@ final class RequestClassifierTest extends TestCase
         $request->server->set('REMOTE_ADDR', '192.168.1.1');
         $request->headers->set('X-Forwarded-For', '8.8.8.8');
         $request->headers->set('CF-IPCountry', 'DE');
-        $classifier = new RequestClassifier;
         $proxies = Request::getTrustedProxies();
-        $headers = Request::getTrustedHeaderSet();
+        $headers = $this->trustedHeaderSet();
 
         try {
             Request::setTrustedProxies([], Request::HEADER_X_FORWARDED_FOR);
-            $this->assertSame('other', $classifier->page($request, $this->html())['countries']);
+            $this->assertSame('other', $this->country($request));
             Request::setTrustedProxies(['192.168.1.1'], Request::HEADER_X_FORWARDED_FOR);
-            $this->assertSame('JP', $classifier->page($request, $this->html())['countries']);
+            $this->assertSame('JP', $this->country($request));
         } finally {
             Request::setTrustedProxies($proxies, $headers);
         }
@@ -122,7 +129,7 @@ final class RequestClassifierTest extends TestCase
             }
         });
         $this->assertSame([], config('insights.country_headers'));
-        $this->assertSame('other', (new RequestClassifier)->page($request, $this->html())['countries']);
+        $this->assertSame('other', $this->country($request));
         $this->assertFalse($request->addressRequested);
     }
 
@@ -134,9 +141,9 @@ final class RequestClassifierTest extends TestCase
         $request->server->set('REMOTE_ADDR', '192.0.2.11');
         $request->headers->set('CF-IPCountry', 'es');
         $request->headers->set('X-Forwarded-For', '8.8.8.8');
-        $classify = fn () => (new RequestClassifier)->page($request, $this->html())['countries'];
+        $classify = fn () => $this->country($request);
         $proxies = Request::getTrustedProxies();
-        $headers = Request::getTrustedHeaderSet();
+        $headers = $this->trustedHeaderSet();
 
         try {
             config(['insights.country_headers' => ['CF-IPCountry' => ['192.0.2.0/24']]]);
@@ -178,9 +185,9 @@ final class RequestClassifierTest extends TestCase
         $request->server->set('REMOTE_ADDR', '2001:db8:1::11');
         $request->headers->set('CloudFront-Viewer-Country', 'DE');
         $request->headers->set('CF-IPCountry', 'CH');
-        $classify = fn () => (new RequestClassifier)->page($request, $this->html())['countries'];
+        $classify = fn () => $this->country($request);
         $proxies = Request::getTrustedProxies();
-        $headers = Request::getTrustedHeaderSet();
+        $headers = $this->trustedHeaderSet();
 
         try {
             Request::setTrustedProxies(['2001:db8:1::11'], Request::HEADER_X_FORWARDED_FOR);
@@ -219,6 +226,7 @@ final class RequestClassifierTest extends TestCase
         $request->headers->set('User-Agent', $agent);
         $page = (new RequestClassifier)->page($request, $this->html());
 
+        $this->assertNotNull($page);
         $this->assertSame($device, $page['devices']);
         $this->assertSame($browser, $page['browsers']);
     }
@@ -240,7 +248,7 @@ final class RequestClassifierTest extends TestCase
         $this->assertNull($classifier->page($malformed, $this->html()));
         config(['insights.hosts' => ['project.test' => 'example.org'], 'insights.routes' => ['custom.home' => 'home']]);
         $custom = $this->visit('https://project.test', 'custom.home');
-        $this->assertSame('home', $classifier->page($custom, $this->html())['pages']);
+        $this->assertSame('home', $classifier->page($custom, $this->html())['pages'] ?? null);
         config(['insights.routes' => ['custom.home' => 'private']]);
         $this->assertNull($classifier->page($custom, $this->html()));
         config(['insights.hosts' => ['project.test' => 'private'], 'insights.routes' => ['custom.home' => 'home']]);

@@ -10,15 +10,24 @@ namespace Amyla\Insights;
  * @internal
  *
  * @phpstan-type Counts array<string, int>
- * @phpstan-type Totals array{
- *     views: int, contacts?: int, events?: Counts,
+ * @phpstan-type LegacyTotals array{
+ *     views: int, contacts: int,
  *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
  * }
- * @phpstan-type Payload array{
- *     schema_version: int, revision: int, site: string, date: string,
- *     views: int, contacts?: int, events?: Counts,
+ * @phpstan-type EventTotals array{
+ *     views: int, events: Counts,
  *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
  * }
+ * @phpstan-type Totals LegacyTotals|EventTotals
+ * @phpstan-type LegacyPayload array{
+ *     schema_version: 1, revision: int, site: string, date: string, views: int, contacts: int,
+ *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
+ * }
+ * @phpstan-type EventPayload array{
+ *     schema_version: 2, revision: int, site: string, date: string, views: int, events: Counts,
+ *     pages: Counts, referrers: Counts, countries: Counts, devices: Counts, browsers: Counts
+ * }
+ * @phpstan-type Payload LegacyPayload|EventPayload
  * @phpstan-type Claim array{
  *     site: string, day: string, lease: string, revision: int,
  *     failures: int, available_at: int, payload: Payload|array{}

@@ -4,13 +4,21 @@ declare(strict_types=1);
 
 namespace Tests\Fixtures;
 
+use InvalidArgumentException;
+
 /** Synthetic MMDB v2. Both the tree and the country values are invented for these tests. */
 final class CountryDatabase
 {
     public static function bytes(string $code = 'JP', bool $nested = false): string
     {
-        $str = static fn (string $s): string => (strlen($s) < 29
-            ? chr(0x40 + strlen($s)) : "\x5d".chr(strlen($s) - 29)).$s;
+        $str = static function (string $s): string {
+            $length = strlen($s);
+            if ($length > 29 + 255) {
+                throw new InvalidArgumentException('String exceeds the fixture encoding limit.');
+            }
+
+            return ($length < 29 ? chr(0x40 + $length) : "\x5d".chr($length - 29)).$s;
+        };
         $row = static fn (string $value): string => $nested
             ? "\xe1".$str('country')."\xe1".$str('iso_code').$str($value)
             : "\xe1".$str('country_code').$str($value);

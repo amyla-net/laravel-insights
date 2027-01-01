@@ -15,6 +15,7 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 use Symfony\Component\HttpFoundation\Response;
 use Throwable;
+use UnexpectedValueException;
 
 final class TrackPageview
 {
@@ -67,7 +68,14 @@ final class TrackPageview
                 if (Contract::version() === 4) {
                     app(EventRecorder::class)->record($request, $site, $at, $page, $events);
                 } else {
-                    app(DailyReports::class)->record($site, $day, $page, array_keys($events));
+                    $names = [];
+                    foreach ($events as $name => $_) {
+                        if (! is_string($name)) {
+                            throw new UnexpectedValueException('Invalid event name.');
+                        }
+                        $names[] = $name;
+                    }
+                    app(DailyReports::class)->record($site, $day, $page, $names);
                 }
             }
         } catch (Throwable) {

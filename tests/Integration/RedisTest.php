@@ -75,7 +75,7 @@ final class RedisTest extends IntegrationTestCase
         $this->assertSame([], $request['events']);
         $this->assertTrue($request['meta']['heartbeat']);
         $this->assertSame('2027-01-01T16:01:48.000000Z', $request['meta']['sent_at']);
-        $this->assertSame(strtotime('2027-01-01 22:01:48 UTC'), DeliveryRun::heartbeatAt('example.org', now()->timestamp));
+        $this->assertSame(strtotime('2027-01-01 22:01:48 UTC'), DeliveryRun::heartbeatAt('example.org', now()->getTimestamp()));
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 
@@ -103,7 +103,7 @@ final class RedisTest extends IntegrationTestCase
         }
         $this->assertTrue($other->take());
         $this->assertFalse($other->take());
-        $this->assertSame(now()->timestamp + 120, DeliveryAttempt::pausedUntil());
+        $this->assertSame(now()->getTimestamp() + 120, DeliveryAttempt::pausedUntil());
         $this->travel(60)->seconds();
         $this->assertTrue($other->take());
         $this->assertTrue(DeliveryAttempt::paused());

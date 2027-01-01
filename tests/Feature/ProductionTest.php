@@ -40,14 +40,14 @@ final class ProductionTest extends DatabaseTestCase
         parent::setUp();
         $this->environmentPath = sys_get_temp_dir().'/amyla-insights-'.bin2hex(random_bytes(12));
         mkdir($this->environmentPath, 0700);
-        $this->app->useEnvironmentPath($this->environmentPath)->loadEnvironmentFrom('.env');
+        app()->useEnvironmentPath($this->environmentPath)->loadEnvironmentFrom('.env');
         $this->freezeTime();
         Http::preventStrayRequests();
         Http::fake();
         $this->http = app(LiveHttp::class);
         $this->assertTrue($this->http->preventingStrayRequests());
-        $this->app->instance(LiveHttp::class, $this->http);
-        $this->app['env'] = 'production';
+        app()->instance(LiveHttp::class, $this->http);
+        app()->instance('env', 'production');
         config([
             'app.env' => 'production',
             'app.debug' => false,
@@ -112,7 +112,7 @@ final class ProductionTest extends DatabaseTestCase
         }
 
         foreach (['staging', 'local', 'testing'] as $environment) {
-            $this->app['env'] = $environment;
+            app()->instance('env', $environment);
             $this->assertFalse(Insights::storageAllowed());
             $this->assertFalse(Insights::enabled());
             $this->assertSame(Delivery::Unavailable, $transport->send($this->sample()));
@@ -251,7 +251,7 @@ final class ProductionTest extends DatabaseTestCase
     {
         putenv(self::SECRET);
         $this->http->fake(fn () => Http::response(['status' => 'accepted']));
-        $path = $this->app->environmentFilePath();
+        $path = app()->environmentFilePath();
         $transport = app(Transport::class);
         $this->assertFalse($transport->ready());
         file_put_contents($path, "AMYLA_TEST_PRIVATE=ignored\n".self::SECRET."=\"{$this->token}\" # Cloud\n");
@@ -378,10 +378,10 @@ final class ProductionTest extends DatabaseTestCase
         $this->http->fake(fn () => Http::response(['status' => 'accepted']));
         $day = Contract::earliest();
         $reports = app(DailyReports::class);
-        $this->app['env'] = 'testing';
+        app()->instance('env', 'testing');
         config(['app.env' => 'testing']);
         $reports->record('example.org', $day);
-        $this->app['env'] = 'production';
+        app()->instance('env', 'production');
         config(['app.env' => 'production']);
         $reports->record('example.org', $day);
         $this->pendingCommand('insights:status')

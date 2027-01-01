@@ -24,8 +24,6 @@ use PHPUnit\Framework\Attributes\TestWith;
 use Tests\DatabaseTestCase;
 
 /**
- * @phpstan-import-type Event from TrackingEvent
- *
  * @phpstan-type Headers array<string, string|list<string>>
  */
 final class IndividualEventsTest extends DatabaseTestCase
@@ -44,13 +42,6 @@ final class IndividualEventsTest extends DatabaseTestCase
         Route::get('/article/{slug}', fn () => 'OK')->middleware(TrackPageview::class);
     }
 
-    /** @return list<Event> */
-    private function events(): array
-    {
-        return DB::table(EventOutbox::TABLE)->orderBy('id')->pluck('payload')
-            ->map(fn ($data) => json_decode($data, true, flags: JSON_THROW_ON_ERROR))->all();
-    }
-
     private function appendEvents(string $site, int $count): void
     {
         $at = now('UTC')->toImmutable();
@@ -65,12 +56,14 @@ final class IndividualEventsTest extends DatabaseTestCase
                 'Referer' => 'https://search.example.org/secret?q=abc',
             ])->assertOk();
         $this->assertDatabaseCount(EventOutbox::TABLE, 1);
-        $event = $this->events()[0];
+        $event = $this->storedEvents()[0];
+        $this->assertSame('pageview', $event['type']);
+        $this->assertIsString($event['visitor']);
         $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $event['visitor']);
         $this->assertSame('/article/{slug}', $event['page']);
-        $this->assertSame(['utm_source' => 'news', 'utm_content' => 'one'], $event['campaign']);
-        $this->assertSame(['pageview', 'tablet', 'safari', 18, false], array_map(fn ($key) => $event[$key], ['type', 'device', 'browser', 'major', 'automated']));
-        $this->assertDoesNotMatchRegularExpression('/private|Mozilla|8\.8\.8\.8|person|secret/', json_encode($event));
+        $this->assertSame(['utm_source' => 'news', 'utm_content' => 'one'], $event['campaign'] ?? null);
+        $this->assertSame(['tablet', 'safari', 18, false], [$event['device'], $event['browser'], $event['major'], $event['automated']]);
+        $this->assertDoesNotMatchRegularExpression('/private|Mozilla|8\.8\.8\.8|person|secret/', json_encode($event, JSON_THROW_ON_ERROR));
         $this->assertDatabaseCount('amyla_insights_days', 0);
         $this->pendingCommand('insights:status')->expectsOutputToContain('Pending events: 1')->assertSuccessful();
         Http::fake(fn () => Http::response(['acknowledged' => [$event['id']]]));
@@ -93,7 +86,10 @@ final class IndividualEventsTest extends DatabaseTestCase
             return 'OK';
         })->middleware(TrackPageview::class);
         $this->withServerVariables(['REMOTE_ADDR' => '8.8.4.4'])->get('https://example.org/actions')->assertOk();
-        [$view, $first, $second] = $this->events();
+        [$view, $first, $second] = $this->storedEvents();
+        $this->assertSame('pageview', $view['type']);
+        $this->assertSame('event', $first['type']);
+        $this->assertSame('event', $second['type']);
         $this->assertSame('signup', $first['name']);
         $this->assertSame($first['name'], $second['name']);
         $this->assertNotSame($first['id'], $second['id']);
@@ -112,9 +108,11 @@ final class IndividualEventsTest extends DatabaseTestCase
         config(['insights.enabled' => false]);
         $this->get($url);
         $this->assertDatabaseCount(EventOutbox::TABLE, 1);
-        $this->assertNull($this->events()[0]['visitor']);
-        $this->assertTrue($this->events()[0]['automated']);
-        $this->assertArrayNotHasKey('campaign', $this->events()[0]);
+        $event = $this->storedEvents()[0];
+        $this->assertSame('pageview', $event['type']);
+        $this->assertNull($event['visitor']);
+        $this->assertTrue($event['automated']);
+        $this->assertArrayNotHasKey('campaign', $event);
     }
 
     /** @return iterable<string, array{string, Headers, string|null}> */
@@ -158,13 +156,15 @@ final class IndividualEventsTest extends DatabaseTestCase
         })->middleware([TrustProxies::class, TrackPageview::class]);
 
         $proxies = IncomingRequest::getTrustedProxies();
-        $trustedHeaders = IncomingRequest::getTrustedHeaderSet();
+        $trustedHeaders = $this->trustedHeaderSet();
         try {
             TrustProxies::at(['10.1.1.1']);
             TrustProxies::withHeaders(IncomingRequest::HEADER_X_FORWARDED_FOR);
             $this->withServerVariables(['REMOTE_ADDR' => $peer])->get('https://example.org/visit', $headers)->assertOk();
-            $events = $this->events();
-            $this->assertSame(['pageview', 'event'], array_column($events, 'type'));
+            $events = $this->storedEvents();
+            $this->assertCount(2, $events);
+            $this->assertSame('pageview', $events[0]['type']);
+            $this->assertSame('event', $events[1]['type']);
             $this->assertSame('confirmed', $events[1]['name']);
             $this->assertSame($events[0]['visitor'], $events[1]['visitor']);
 
@@ -175,9 +175,10 @@ final class IndividualEventsTest extends DatabaseTestCase
             }
 
             // A trusted proxy must yield the same key as the client connecting directly.
+            $this->assertIsString($events[0]['visitor']);
             $this->assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $events[0]['visitor']);
             $this->withServerVariables(['REMOTE_ADDR' => $client])->get('https://example.org/article/test')->assertOk();
-            $this->assertSame($this->events()[2]['visitor'], $events[0]['visitor']);
+            $this->assertSame($this->storedEvents()[2]['visitor'], $events[0]['visitor']);
         } finally {
             TrustProxies::flushState();
             IncomingRequest::setTrustedProxies($proxies, $trustedHeaders);
@@ -188,7 +189,7 @@ final class IndividualEventsTest extends DatabaseTestCase
     {
         Insights::recordEvent('order.paid', 'example.org');
         Insights::recordEvent('order.paid', 'example.org');
-        [$first, $second] = array_column($this->events(), 'id');
+        [$first, $second] = array_column($this->storedEvents(), 'id');
         Http::fakeSequence()
             ->push(['acknowledged' => [$first, 'unknown']])
             ->push(['acknowledged' => [$first]])
@@ -201,7 +202,7 @@ final class IndividualEventsTest extends DatabaseTestCase
             $this->assertDatabaseCount(EventOutbox::TABLE, $pending);
             $this->travel(2)->hours();
         }
-        $this->assertSame([$second], array_column($this->events(), 'id'));
+        $this->assertSame([$second], array_column($this->storedEvents(), 'id'));
         $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
@@ -221,7 +222,9 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertSame(30, $outbox->pending());
         $this->assertTrue($outbox->send(app(Transport::class), 10, ['example.org']));
         $this->assertSame(1, $outbox->pending());
-        $this->assertSame('other', $this->events()[0]['name']);
+        $remaining = $this->storedEvents()[0];
+        $this->assertSame('event', $remaining['type']);
+        $this->assertSame('other', $remaining['name']);
     }
 
     public function test_quiet_sites_do_not_consume_the_group_request_limit(): void
@@ -236,7 +239,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertSame(['eleventh', 'last'], Http::recorded()->map(fn ($pair) => $pair[0]['events'][0]['name'])->all());
-        $this->assertSame(['outside'], array_column($this->events(), 'name'));
+        $this->assertSame(['outside'], array_column($this->storedEvents(), 'name'));
         $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(2);
     }
@@ -267,7 +270,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->pendingCommand("insights:send --group=1 --limit=$limit")->assertSuccessful();
         Http::assertSentCount($limit);
         $this->assertSame('c.example.org', Http::recorded()[1][0]['site']);
-        $this->assertSame($pending, array_column($this->events(), 'name'));
+        $this->assertSame($pending, array_column($this->storedEvents(), 'name'));
     }
 
     public function test_a_confirmed_action_survives_a_later_response_error(): void
@@ -278,7 +281,7 @@ final class IndividualEventsTest extends DatabaseTestCase
             return response('Error', 500);
         })->middleware(TrackPageview::class);
         $this->post('https://example.org/action')->assertStatus(500);
-        $this->assertSame(['confirmed'], array_column($this->events(), 'name'));
+        $this->assertSame(['confirmed'], array_column($this->storedEvents(), 'name'));
     }
 
     public function test_pause_and_worker_rollback_do_not_discard_previously_committed_events(): void
@@ -289,7 +292,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         DB::rollBack();
         config(['insights.send_enabled' => false]);
         $this->pendingCommand('insights:send')->assertSuccessful();
-        $this->assertSame(['before'], array_column($this->events(), 'name'));
+        $this->assertSame(['before'], array_column($this->storedEvents(), 'name'));
     }
 
     public function test_a_late_acknowledgement_cannot_clear_a_new_lease(): void
@@ -310,7 +313,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->travelTo('2026-12-29 10:01:00 UTC');
         config(['insights.schedule' => true]);
         Insights::recordEvent('first', 'example.org');
-        $id = $this->events()[0]['id'];
+        $id = $this->storedEvents()[0]['id'];
         Http::fakeSequence()->push([], 429, ['Retry-After' => '900'])->push(['acknowledged' => [$id]]);
         $this->pendingCommand('insights:dispatch 1')->assertFailed();
         Insights::recordEvent('new', 'example.com');
@@ -326,7 +329,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertSame('10:16:48', now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
         $this->assertSame($id, Http::recorded()[1][0]['events'][0]['id']);
-        $this->assertSame(['new'], array_column($this->events(), 'name'));
+        $this->assertSame(['new'], array_column($this->storedEvents(), 'name'));
     }
 
     public function test_a_busy_site_retries_old_events_in_its_regular_slot_even_with_two_full_new_batches(): void
@@ -335,7 +338,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->travelTo('2026-12-29 10:01:00 UTC');
         config(['insights.schedule' => true]);
         Insights::recordEvent('first', 'example.org');
-        $id = $this->events()[0]['id'];
+        $id = $this->storedEvents()[0]['id'];
         Http::fake(fn ($request) => Http::recorded()->isEmpty()
             ? Http::response([], 503)
             : Http::response(['acknowledged' => array_column($request['events'], 'id')]));
@@ -358,12 +361,12 @@ final class IndividualEventsTest extends DatabaseTestCase
         Sleep::fake(syncWithCarbon: true);
         $this->travelTo('2026-12-29 10:01:00 UTC');
         $this->appendEvents('example.org', 16001);
-        $ids = array_column($this->events(), 'id');
+        $ids = array_column($this->storedEvents(), 'id');
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
         $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertSentCount(16);
-        $this->assertSame([$ids[16000]], array_column($this->events(), 'id'));
+        $this->assertSame([$ids[16000]], array_column($this->storedEvents(), 'id'));
         $this->travelTo('2026-12-29 10:16:00 UTC');
         $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
@@ -449,8 +452,8 @@ final class IndividualEventsTest extends DatabaseTestCase
         Sleep::fake(syncWithCarbon: true);
         $this->travelTo('2026-12-29 10:01:00 UTC');
         Insights::recordEvent('retry', $sites[0]);
-        $id = $this->events()[0]['id'];
-        DB::table(EventOutbox::TABLE)->update(['available_at' => now()->subMinute()->timestamp, 'failures' => 1]);
+        $id = $this->storedEvents()[0]['id'];
+        DB::table(EventOutbox::TABLE)->update(['available_at' => now()->subMinute()->getTimestamp(), 'failures' => 1]);
         Http::fake(function ($request) {
             $this->travel(24)->seconds();
 
@@ -512,7 +515,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => $request['site'] === 'example.org'
             && array_column($request['events'], 'type') === ['event', 'pageview']);
-        $this->assertSame(['second'], array_column($this->events(), 'name'));
+        $this->assertSame(['second'], array_column($this->storedEvents(), 'name'));
     }
 
     public function test_missed_slots_remain_pending_and_can_be_sent_without_waiting_manually(): void
@@ -521,7 +524,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Sleep::fake(syncWithCarbon: true);
         $this->travelTo('2026-12-29 10:02:00 UTC');
         Insights::recordEvent('signup', 'example.org');
-        $id = $this->events()[0]['id'];
+        $id = $this->storedEvents()[0]['id'];
         Http::fake(fn () => Http::response(['acknowledged' => [$id]]));
         $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Sleep::assertNeverSlept();
