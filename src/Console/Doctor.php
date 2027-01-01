@@ -112,6 +112,7 @@ final class Doctor extends Command
         }
 
         $this->error(match ($result) {
+            Delivery::Deferred => 'The project request budget is unavailable. Retry the connection check later.',
             Delivery::Unavailable => 'Check the receiver origin, environment and server credential.',
             Delivery::Rejected => 'Check project access, domain verification and the connection endpoint.',
             default => 'The receiver did not confirm the connection. Check reachability and retry later.',

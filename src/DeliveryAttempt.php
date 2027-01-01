@@ -48,7 +48,7 @@ final readonly class DeliveryAttempt
                 }
             });
         } catch (Throwable) {
-            // Do not lose the lease settlement when an optional cache fails.
+            // Settle the durable lease even when the shared cache fails.
         }
     }
 

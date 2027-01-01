@@ -62,7 +62,11 @@ final class SendReports extends Command
 
         $batch = new DeliveryBatch($reports, $transport);
 
-        return $batch->send($limit, $sites, completed: $this->option('completed'), output: $this->line(...))
-            ? self::SUCCESS : self::FAILURE;
+        $ok = $batch->send($limit, $sites, completed: $this->option('completed'), output: $this->line(...));
+        if ($transport->budget->deferred) {
+            $this->warn('Project request budget unavailable. Unsent data remains pending.');
+        }
+
+        return $ok ? self::SUCCESS : self::FAILURE;
     }
 }

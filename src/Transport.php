@@ -18,6 +18,8 @@ final class Transport
 {
     private const LIVE_TOKEN = 'AMYLA_INSIGHTS_LIVE_TOKEN';
 
+    public function __construct(public readonly DeliveryBudget $budget = new DeliveryBudget) {}
+
     public function ready(): bool
     {
         return $this->destination() !== null;
@@ -59,6 +61,9 @@ final class Transport
 
         try {
             $response = $this->post($destination, $body);
+            if ($response === null) {
+                return new DeliveryAttempt(Delivery::Deferred);
+            }
             $result = $this->outcome($response);
 
             return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null);
@@ -111,6 +116,9 @@ final class Transport
             }
             $body = json_encode(['schema_version' => 4, 'site' => $site, 'events' => $events], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             $response = $this->post($destination, $body);
+            if ($response === null) {
+                return new DeliveryAttempt(Delivery::Deferred);
+            }
             if (! $this->isJsonOk($response)) {
                 $result = $this->outcome($response);
 
@@ -149,6 +157,9 @@ final class Transport
 
         try {
             $response = $this->post($destination, json_encode(['site' => $site], JSON_THROW_ON_ERROR));
+            if ($response === null) {
+                return Delivery::Deferred;
+            }
             if (! $this->isJsonOk($response)) {
                 return $response->clientError() && ! in_array($response->status(), [408, 429], true)
                     ? Delivery::Rejected : Delivery::Retry;
@@ -165,12 +176,16 @@ final class Transport
     }
 
     /** @param  array{url: string, token: string, live: bool}  $destination */
-    private function post(array $destination, string $body): Response
+    private function post(array $destination, string $body): ?Response
     {
         $live = $destination['live'];
         $request = $live
             ? app(LiveHttp::class)->createPendingRequest()
             : Http::withoutGlobalConfiguration(static fn () => Http::createPendingRequest());
+
+        if (! $this->budget->take()) {
+            return null;
+        }
 
         return $request->acceptJson()
             ->withToken($destination['token'])

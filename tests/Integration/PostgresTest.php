@@ -6,9 +6,12 @@ namespace Tests\Integration;
 
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\Delivery;
+use Amyla\Insights\DeliveryBudget;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -125,6 +128,70 @@ final class PostgresTest extends TestCase
         } finally {
             // Drop only the randomly prefixed fixture on the disposable connection.
             DB::connection('lab')->getSchemaBuilder()->drop(EventOutbox::TABLE);
+        }
+    }
+
+    public function test_parallel_senders_share_the_last_project_request_and_release_unsent_events(): void
+    {
+        $this->connect(4);
+        $this->freezeTime();
+        $sites = ['a.example.org', 'b.example.org', 'c.example.org', 'd.example.org'];
+        config([
+            'insights.sites' => $sites, 'insights.send_enabled' => true, 'insights.token' => 'web_'.str_repeat('c', 64),
+            'cache.default' => 'shared',
+            'cache.stores.shared' => ['driver' => 'database', 'connection' => 'lab', 'table' => 'cache'],
+        ]);
+        (require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php')->up();
+        $schema = DB::connection('lab')->getSchemaBuilder();
+        $schema->create('cache', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->text('value');
+            $table->integer('expiration');
+        });
+        $schema->create('cache_locks', function (Blueprint $table) {
+            $table->string('key')->primary();
+            $table->string('owner');
+            $table->integer('expiration');
+        });
+        try {
+            foreach ($sites as $site) {
+                Insights::recordEvent('purchase', $site);
+            }
+            $budget = new DeliveryBudget;
+            for ($i = 0; $i < 19; $i++) {
+                $this->assertTrue($budget->take());
+            }
+            Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
+            Cache::forgetDriver('shared');
+            DB::purge('lab');
+            $children = [];
+            foreach ($sites as $site) {
+                $pid = pcntl_fork();
+                if ($pid === 0) {
+                    try {
+                        exit(app(EventOutbox::class)->send(app(Transport::class), 1, [$site]) ? 0 : 1);
+                    } catch (\Throwable) {
+                        exit(1);
+                    }
+                }
+                $this->assertGreaterThan(0, $pid);
+                $children[] = $pid;
+            }
+            foreach ($children as $pid) {
+                pcntl_waitpid($pid, $status);
+                $this->assertTrue(pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0);
+            }
+            $this->assertDatabaseCount(EventOutbox::TABLE, 3);
+            $this->assertSame(3, DB::table(EventOutbox::TABLE)->whereNull('lease')->where('available_at', 0)->where('failures', 0)->count());
+            $this->travel(60)->seconds();
+            $this->artisan('insights:send')->assertSuccessful();
+            Http::assertSentCount(3);
+            $this->assertDatabaseCount(EventOutbox::TABLE, 0);
+        } finally {
+            $schema = DB::connection('lab')->getSchemaBuilder();
+            $schema->drop('cache_locks');
+            $schema->drop('cache');
+            $schema->drop(EventOutbox::TABLE);
         }
     }
 

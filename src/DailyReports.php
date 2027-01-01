@@ -9,7 +9,7 @@ namespace Amyla\Insights;
  *
  * @internal
  *
- * @phpstan-type Claim array{site: string, day: string, lease: string, revision: int, failures: int, payload: array}
+ * @phpstan-type Claim array{site: string, day: string, lease: string, revision: int, failures: int, available_at: int, payload: array}
  */
 interface DailyReports
 {
@@ -30,7 +30,7 @@ interface DailyReports
      * @param  list<string>|null  $sites  Optional managed schedule group.
      * @return iterable<Claim>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable;
+    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $preferFresh = true): iterable;
 
     /** @param  Claim  $claim */
     public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void;

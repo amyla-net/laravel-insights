@@ -90,7 +90,8 @@ final class EventOutbox
         $site = $first->site;
         // Isolate repeated failures and keep fresh events out of a rejected batch.
         $size = $first->failures >= 2 ? 1 : 100;
-        $ids = $due->where('site', $site)->where('failures', $first->failures)->limit($size)->pluck('id');
+        $availability = $due->where('site', $site)->where('failures', $first->failures)->limit($size)->pluck('available_at', 'id');
+        $ids = $availability->keys();
         $lease = (string) Str::uuid();
         // Compare availability again under the write lock. Workers never share an active lease.
         $this->due([$site], $completed)->whereIn('id', $ids)->update([
@@ -101,11 +102,16 @@ final class EventOutbox
             return null;
         }
 
-        return [$lease, $site, $rows];
+        return [$lease, $site, $rows, $availability];
     }
 
-    public function send(Transport $transport, int $limit, ?array $sites, bool $completed = false): bool
-    {
+    public function send(
+        Transport $transport,
+        int $limit,
+        ?array $sites,
+        bool $completed = false,
+        ?bool $preferFresh = null,
+    ): bool {
         if (Contract::version() !== 4 || ! Insights::enabled() || config('insights.send_enabled') !== true) {
             return false;
         }
@@ -114,7 +120,7 @@ final class EventOutbox
         while ($claimed < $limit && ! DeliveryAttempt::paused()) {
             // Try each site once before using the remaining requests for the group's backlog.
             $scope = isset($sites[$nextSite]) ? [$sites[$nextSite++]] : $sites;
-            $claim = $this->claim($scope, $completed, preferFresh: $claimed === 0 && $limit > 1);
+            $claim = $this->claim($scope, $completed, preferFresh: $claimed === 0 && ($preferFresh ?? $limit > 1));
             if ($claim === null) {
                 if ($scope === $sites) {
                     break;
@@ -123,7 +129,7 @@ final class EventOutbox
                 continue;
             }
             $claimed++;
-            [$lease, $site, $rows] = $claim;
+            [$lease, $site, $rows, $availability] = $claim;
             $events = [];
             foreach ($rows as $row) {
                 $event = json_decode($row->payload, true);
@@ -135,6 +141,14 @@ final class EventOutbox
             $attempt->deferProject();
             $ack = $attempt->acknowledged;
             $owned = $this->rows()->where('lease', $lease)->whereIn('id', $rows->pluck('id'));
+            if ($attempt->result === Delivery::Deferred) {
+                // No request left this process. Restore each row's original eligibility.
+                foreach ($availability->groupBy(fn ($at) => $at, preserveKeys: true) as $at => $group) {
+                    (clone $owned)->whereIn('id', $group->keys())->update(['lease' => null, 'available_at' => $at]);
+                }
+
+                return true;
+            }
             if ($ack !== []) {
                 (clone $owned)->whereIn('event_id', $ack)->delete();
             }

@@ -345,6 +345,13 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         Http::assertNothingSent();
         $this->artisan('insights:send --limit=20 --group=1')->assertSuccessful();
         $this->artisan('insights:send --limit=20 --group=2')->assertSuccessful();
+        Http::assertSentCount(20);
+        $this->assertSame(0, DB::table('amyla_insights_days')->whereNotNull('lease')->count());
+        $this->assertDatabaseHas('amyla_insights_days', [
+            'site' => 'site-17.example.org', 'day' => $today, 'available_at' => 0, 'failures' => 0, 'acknowledged' => 0,
+        ]);
+        $this->travel(60)->seconds();
+        $this->artisan('insights:send --limit=20 --group=2')->assertSuccessful();
         Http::assertSentCount(40);
         $rows = DB::table('amyla_insights_days')->whereColumn('acknowledged', 'revision');
         $this->assertSame(32, (clone $rows)->where('day', $today)->count());

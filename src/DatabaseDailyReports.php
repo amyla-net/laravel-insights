@@ -156,9 +156,9 @@ final class DatabaseDailyReports implements DailyReports
 
     /**
      * @param  list<string>|null  $sites
-     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}>
+     * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, available_at:int, payload:array}>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable
+    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $preferFresh = true): iterable
     {
         if (! Insights::enabled() || Contract::version() === 4) {
             return;
@@ -167,8 +167,10 @@ final class DatabaseDailyReports implements DailyReports
         $query = $this->due($completed);
         if ($sites !== null) {
             // Reserve capacity for current totals even while draining an old backlog.
-            $query->whereIn('site', $sites)
-                ->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+            $query->whereIn('site', $sites);
+            if ($preferFresh) {
+                $query->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+            }
         }
         $candidates = $query->orderBy('available_at')->orderBy('day')->orderBy('site')
             ->limit($limit)->get(['day', 'site', 'revision', 'acknowledged', 'failures', 'available_at']);
@@ -204,6 +206,7 @@ final class DatabaseDailyReports implements DailyReports
                 'lease' => $lease,
                 'revision' => (int) $row->revision,
                 'failures' => (int) $row->failures,
+                'available_at' => (int) $candidate->available_at,
                 'payload' => is_array($totals)
                     ? $this->payload($row->site, $row->day, (int) $row->revision, $totals)
                     : [],
@@ -214,6 +217,7 @@ final class DatabaseDailyReports implements DailyReports
     public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void
     {
         $changes = match ($result) {
+            Delivery::Deferred => ['available_at' => $claim['available_at']],
             Delivery::Accepted, Delivery::Duplicate => [
                 // A busy site goes behind older due rows when its next revision arrives.
                 'acknowledged' => $claim['revision'], 'failures' => 0, 'available_at' => Date::now('UTC')->timestamp,

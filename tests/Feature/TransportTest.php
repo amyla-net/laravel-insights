@@ -8,6 +8,7 @@ use Amyla\Insights\Delivery;
 use Amyla\Insights\Transport;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Psr\Http\Message\RequestInterface;
 use Tests\TestCase;
 
@@ -71,6 +72,38 @@ final class TransportTest extends TestCase
             $this->assertIsObject($body->$dimension);
             $this->assertSame([], (array) $body->$dimension);
         }
+    }
+
+    public function test_a_connection_check_uses_the_same_rolling_budget_and_other_projects_are_independent(): void
+    {
+        $this->travelTo('2026-12-29 10:01:59.750 UTC');
+        Http::fake(fn ($r) => Http::response(str_ends_with($r->url(), '/check')
+            ? ['status' => 'connected', 'project' => config('insights.project'), 'site' => 'example.org']
+            : ['status' => 'accepted']));
+        $report = $this->sample();
+        for ($i = 0; $i < 19; $i++) {
+            $this->assertSame(Delivery::Accepted, $this->transport->send($report));
+        }
+        config(['insights.schema_version' => 2]);
+        $this->assertSame(Delivery::Accepted, app(Transport::class)->check('example.org'));
+        $this->travelTo('2026-12-29 10:02:59.749 UTC');
+        $this->assertSame(Delivery::Deferred, app(Transport::class)->check('example.org'));
+        config(['insights.project' => 'other-project']);
+        $this->assertSame(Delivery::Accepted, app(Transport::class)->check('example.org'));
+        config(['insights.project' => 'example-site']);
+        $this->travelTo('2026-12-29 10:02:59.750 UTC');
+        $this->assertSame(Delivery::Accepted, app(Transport::class)->check('example.org'));
+        Http::assertSentCount(22);
+    }
+
+    public function test_an_unavailable_cache_cannot_bypass_the_request_budget(): void
+    {
+        config(['cache.default' => 'missing-store']);
+        Log::spy();
+        Http::fake();
+        $this->assertSame(Delivery::Deferred, $this->transport->send($this->sample()));
+        Http::assertNothingSent();
+        Log::shouldHaveReceived('warning')->once();
     }
 
     public function test_global_http_headers_and_middleware_stay_with_the_host_application(): void

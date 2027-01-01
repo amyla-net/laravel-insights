@@ -11,8 +11,6 @@ use Illuminate\Support\Facades\Log;
 /** @internal */
 final class DeliverySchedule
 {
-    private const REQUEST_LIMIT = 16;
-
     public static function offset(string $project, string $site): int
     {
         // Keep assignments stable when other sites join or leave the project.
@@ -38,7 +36,7 @@ final class DeliverySchedule
 
     /**
      * @param  array<string, int>  $available  Earliest availability per site, oldest first.
-     * @return list<array{site: string, at: int, limit: int}>
+     * @return array<string, int> Target timestamps in chronological order.
      */
     public static function plan(string $project, array $available, int $minuteStart): array
     {
@@ -51,19 +49,11 @@ final class DeliverySchedule
         foreach ($available as $site => $due) {
             $at = $minuteStart + self::offset($project, $site) % 60;
             if (max($now, $at) >= max($due, $pause)) {
-                $plan[] = ['site' => $site, 'at' => $at];
+                $plan[$site] = $at;
             }
         }
 
-        // Rotate before sorting by time so early seconds cannot monopolize a crowded slot.
-        if (count($plan) * 2 > self::REQUEST_LIMIT) {
-            $start = intdiv($minuteStart, 900) % count($plan);
-            $plan = array_slice([...$plan, ...$plan], $start, min(12, count($plan)));
-        }
-        foreach (array_keys($plan) as $index) {
-            $plan[$index]['limit'] = $index < self::REQUEST_LIMIT - count($plan) ? 2 : 1;
-        }
-        usort($plan, static fn ($a, $b) => $a['at'] <=> $b['at']);
+        asort($plan);
 
         return $plan;
     }
