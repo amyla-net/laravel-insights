@@ -41,6 +41,31 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         return $schedule->events();
     }
 
+    private function managedCommands(bool $enabled): array
+    {
+        $this->app['env'] = 'production';
+        config(['app.env' => 'production', 'app.debug' => false, 'insights.schedule' => $enabled,
+            'insights.schema_version' => 4, 'insights.sites' => ['example.org']]);
+        $schedule = app(Schedule::class);
+        $this->assertSame($schedule, app(Schedule::class));
+
+        return array_values(array_filter(array_column($schedule->events(), 'command'),
+            fn ($command) => str_contains($command ?? '', 'insights:')));
+    }
+
+    public function test_provider_registers_the_slot_and_retry_only_once_on_the_application_schedule(): void
+    {
+        $commands = $this->managedCommands(true);
+        $this->assertCount(2, $commands);
+        $this->assertStringContainsString('insights:dispatch '.array_key_first(DeliverySchedule::slots()), $commands[0]);
+        $this->assertStringContainsString('insights:dispatch retry', $commands[1]);
+    }
+
+    public function test_provider_registers_nothing_when_scheduling_is_disabled(): void
+    {
+        $this->assertSame([], $this->managedCommands(false));
+    }
+
     private function sites(int $count): array
     {
         return array_map(fn ($n) => sprintf('site-%02d.example.org', $n), range(1, $count));

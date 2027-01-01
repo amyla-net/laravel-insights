@@ -5,9 +5,12 @@ declare(strict_types=1);
 namespace Tests\Integration;
 
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\Delivery;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
+use Amyla\Insights\Transport;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
@@ -20,8 +23,7 @@ final class PostgresTest extends TestCase
         yield 'dynamic' => [2, 'home /', 'articles.show /articles/{post}'];
     }
 
-    #[DataProvider('protocols')]
-    public function test_parallel_writers_retain_every_observation(int $version, string $home, string $second): void
+    private function connect(int $version): void
     {
         $password = getenv('AMYLA_TEST_PG_PASSWORD');
         $this->assertTrue(is_string($password) && $password !== '', 'Use a disposable local PostgreSQL service.');
@@ -41,6 +43,95 @@ final class PostgresTest extends TestCase
             'insights.schema_version' => $version,
             'insights.legacy_project' => 'example-site',
         ]);
+        config(['database.connections.competitor' => config('database.connections.lab')]);
+    }
+
+    /** Insert a deterministic interleaving between candidate selection and the lease write. */
+    private function competeOnce(callable $otherWorker): void
+    {
+        $ran = false;
+        DB::connection('lab')->beforeExecuting(function ($sql) use ($otherWorker, &$ran): void {
+            if ($ran || ! str_starts_with($sql, 'update ') || ! str_contains($sql, '"lease"')) {
+                return;
+            }
+            $ran = true;
+            DB::setDefaultConnection('competitor');
+            try {
+                $otherWorker();
+            } finally {
+                DB::setDefaultConnection('lab');
+            }
+        });
+    }
+
+    public function test_a_competing_group_claim_cannot_undo_an_acknowledgement_or_a_backoff(): void
+    {
+        $this->connect(2);
+        $this->freezeTime();
+        $migration = require __DIR__.'/../../database/migrations/2026_12_26_000001_create_amyla_insights_days_table.php';
+        $scope = require __DIR__.'/../../database/migrations/2026_12_26_000002_scope_amyla_insights_days_by_project.php';
+        $migration->up();
+        $scope->up();
+        try {
+            $reports = app(DailyReports::class);
+            $visit = fn () => Insights::recordEvent('signup', 'example.org');
+            $claims = fn () => iterator_to_array($reports->claim(1, sites: ['example.org']));
+            $visit();
+            $this->competeOnce(function () use ($claims, $reports, $visit): void {
+                $visit();
+                $other = $claims()[0];
+                $this->assertSame(2, $other['revision']);
+                $this->assertSame($other['revision'], $other['payload']['events']['signup']);
+                $visit();
+                $reports->settle($other, Delivery::Accepted);
+            });
+            $this->assertSame([], $claims());
+            $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'revision' => 3]);
+            $this->competeOnce(function () use ($claims, $reports): void {
+                $reports->settle($claims()[0], Delivery::Retry, 600);
+            });
+            $this->assertSame([], $claims());
+            $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'failures' => 1]);
+            $this->travel(631)->seconds();
+            $this->assertSame(3, $claims()[0]['payload']['events']['signup']);
+        } finally {
+            $scope->down();
+            $migration->down();
+        }
+    }
+
+    public function test_competing_event_senders_only_send_the_original_id_once_and_keep_a_concurrent_insert(): void
+    {
+        $this->connect(4);
+        config(['insights.send_enabled' => true, 'insights.token' => 'web_'.str_repeat('c', 64)]);
+        $events = require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php';
+        $events->up();
+        try {
+            Insights::recordEvent('first', 'example.org');
+            $send = fn () => app(EventOutbox::class)->send(app(Transport::class), 1, ['example.org']);
+            $this->competeOnce(function () use ($send): void {
+                $this->assertTrue($send());
+            });
+            Http::fake(function ($request) {
+                Insights::recordEvent('second', 'example.org');
+
+                return Http::response(['acknowledged' => array_column($request['events'], 'id')]);
+            });
+            $this->assertTrue($send());
+            Http::assertSentCount(1);
+            $this->assertDatabaseCount(EventOutbox::TABLE, 1);
+            $remaining = json_decode(DB::table(EventOutbox::TABLE)->value('payload'), true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame('second', $remaining['name']);
+        } finally {
+            DB::table(EventOutbox::TABLE)->delete();
+            $events->down();
+        }
+    }
+
+    #[DataProvider('protocols')]
+    public function test_parallel_writers_retain_every_observation(int $version, string $home, string $second): void
+    {
+        $this->connect($version);
         $migration = require __DIR__.'/../../database/migrations/2026_12_26_000001_create_amyla_insights_days_table.php';
         $migration->up();
         $scope = require __DIR__.'/../../database/migrations/2026_12_26_000002_scope_amyla_insights_days_by_project.php';
