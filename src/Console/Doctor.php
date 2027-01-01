@@ -15,7 +15,7 @@ use Throwable;
 final class Doctor extends Command
 {
     protected $signature = 'insights:doctor
-                            {--connect : Check the v2 receiver with only a canonical site and the project credential}
+                            {--connect : Check the receiver with only a canonical site and the project credential}
                             {--site= : Select a configured site for the connection test}';
 
     protected $description = 'Check local settings and schema, optionally verify a connection without sending counters';
@@ -49,6 +49,11 @@ final class Doctor extends Command
                 'environment', 'project', 'site', 'day', 'totals', 'revision', 'acknowledged',
                 'available_at', 'lease', 'failures', 'blocked',
             ]);
+            if (Contract::version() === 4) {
+                $ready = $ready && Schema::hasColumns('amyla_insights_events', [
+                    'id', 'event_id', 'environment', 'project', 'site', 'day', 'payload', 'available_at', 'lease', 'failures',
+                ]);
+            }
         } catch (Throwable) {
             $this->error('Check the default database connection.');
 
@@ -87,7 +92,7 @@ final class Doctor extends Command
 
             return self::SUCCESS;
         }
-        if (Contract::version() !== 2) {
+        if (Contract::version() < 2) {
             $this->error('The connection test requires a v2 receiver.');
 
             return self::FAILURE;
@@ -108,7 +113,7 @@ final class Doctor extends Command
 
         $this->error(match ($result) {
             Delivery::Unavailable => 'Check the receiver origin, environment and server credential.',
-            Delivery::Rejected => 'Check project access, domain verification and the v2 connection endpoint.',
+            Delivery::Rejected => 'Check project access, domain verification and the connection endpoint.',
             default => 'The receiver did not confirm the connection. Check reachability and retry later.',
         });
 

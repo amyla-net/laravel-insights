@@ -56,11 +56,51 @@ final class Transport
         }
     }
 
+    /** @return list<string> Only IDs explicitly confirmed by this receiver for this batch. */
+    public function sendEvents(string $site, array $events): array
+    {
+        if (Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)
+            || $events === [] || count($events) > 100 || ! array_is_list($events)
+            || ($destination = $this->destination()) === null) {
+            return [];
+        }
+
+        try {
+            $ids = [];
+            foreach ($events as $event) {
+                if (! TrackingEvent::valid($event) || isset($ids[$event['id']])) {
+                    return [];
+                }
+                $ids[$event['id']] = true;
+            }
+            $body = json_encode(['schema_version' => 4, 'site' => $site, 'events' => $events], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $response = $this->post($destination, $body);
+            if (! $this->isJsonOk($response)) {
+                return [];
+            }
+            $reply = json_decode($response->body(), false, flags: JSON_THROW_ON_ERROR);
+            $ack = $reply->acknowledged ?? null;
+            if (! is_array($ack) || count((array) $reply) !== 1) {
+                return [];
+            }
+            foreach ($ack as $id) {
+                if (! is_string($id) || ! isset($ids[$id])) {
+                    return [];
+                }
+                unset($ids[$id]);
+            }
+
+            return $ack;
+        } catch (Throwable) {
+            return [];
+        }
+    }
+
     /** Explicit CLI diagnostic. Never claim or acknowledge a report, even when delivery is enabled. */
     public function check(string $site): Delivery
     {
         if (PHP_SAPI !== 'cli' || ! app()->runningInConsole() || request()->route() !== null
-            || Contract::version() !== 2 || ! in_array($site, Contract::sites(), true)) {
+            || Contract::version() < 2 || ! in_array($site, Contract::sites(), true)) {
             return Delivery::Unavailable;
         }
 
@@ -115,7 +155,7 @@ final class Transport
             return null;
         }
 
-        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : 'daily');
+        $path = '/api/v'.Contract::version().'/apps/'.Contract::project().'/analytics/'.($check ? 'check' : (Contract::version() === 4 ? 'events' : 'daily'));
         $origin = config('insights.origin');
         if (app()->isProduction()) {
             if (PHP_SAPI !== 'cli' || ! app()->runningInConsole()

@@ -13,7 +13,8 @@ final class InstallInsights extends Command
 {
     protected $signature = 'insights:install
                             {--project= : Project slug from the dashboard}
-                            {--config : Publish the optional configuration file}';
+                            {--config : Publish the optional configuration file}
+                            {--events : Also publish the optional v4 events migration}';
 
     protected $description = 'Prepare the Insights migrations and show setup steps without enabling tracking';
 
@@ -33,7 +34,7 @@ final class InstallInsights extends Command
 
             return self::FAILURE;
         }
-        if (Contract::version() !== 2 || config()->has('insights.live_enabled')) {
+        if (Contract::version() < 2 || config()->has('insights.live_enabled')) {
             $this->error('Review the upgrade steps in docs/operations.md before installing over a legacy configuration.');
 
             return self::FAILURE;
@@ -63,27 +64,36 @@ final class InstallInsights extends Command
         // Laravel may have replaced the original timestamps on publication.
         $create = glob(database_path('migrations/*_create_amyla_insights_days_table.php'));
         $scope = glob(database_path('migrations/*_scope_amyla_insights_days_by_project.php'));
-        if ($create && $scope && count($create) === 1 && count($scope) === 1 && $create[0] < $scope[0]) {
-            $this->line('Keeping the existing Insights migrations.');
-
-            return true;
-        }
-
-        if ($create === [] && $scope === []) {
-            try {
-                $installed = Schema::hasTable('amyla_insights_days');
-            } catch (Throwable) {
-                $this->error('Check the database connection before publishing migrations.');
+        $tags = [];
+        try {
+            if ($create && $scope && count($create) === 1 && count($scope) === 1 && $create[0] < $scope[0]) {
+                $this->line('Keeping the existing Insights migrations.');
+            } elseif ($create === [] && $scope === [] && ! Schema::hasTable('amyla_insights_days')) {
+                $tags[] = 'amyla-insights-migrations';
+            } else {
+                $this->error('Existing table or partial migration set. Review the upgrade steps in docs/operations.md.');
 
                 return false;
             }
-            if (! $installed) {
-                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-migrations']]) === self::SUCCESS;
+
+            if ($this->option('events') || Contract::version() === 4) {
+                $events = glob(database_path('migrations/*_create_amyla_insights_events_table.php'));
+                if ($events === [] && ! Schema::hasTable('amyla_insights_events')) {
+                    $tags[] = 'amyla-insights-events';
+                } elseif (! $events || count($events) !== 1) {
+                    $this->error('Review existing events tables and migrations before enabling v4.');
+
+                    return false;
+                }
             }
+        } catch (Throwable) {
+            $this->error('Check the database connection before publishing migrations.');
+
+            return false;
         }
 
-        $this->error('Existing table or partial migration set. Review the upgrade steps in docs/operations.md.');
-
-        return false;
+        // One publish call keeps the event migration last when Laravel rewrites timestamps.
+        // Its rollback guard must run before either daily migration is reversed.
+        return $tags === [] || $this->call('vendor:publish', ['--tag' => $tags]) === self::SUCCESS;
     }
 }

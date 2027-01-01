@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Amyla\Insights\Console;
 
+use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
 use Amyla\Insights\Transport;
 use Illuminate\Console\Command;
@@ -24,6 +26,9 @@ final class ReportStatus extends Command
         $this->line('Delivery configured: '.($transport->ready() ? 'yes' : 'no'));
         if (! Insights::storageAllowed()) {
             return self::SUCCESS;
+        }
+        if (Contract::version() === 4) {
+            $this->line('Pending events: '.app(EventOutbox::class)->pending());
         }
         $pending = $reports->pending();
         if ($pending === []) {

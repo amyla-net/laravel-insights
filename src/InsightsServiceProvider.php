@@ -45,7 +45,12 @@ final class InsightsServiceProvider extends ServiceProvider
     {
         if ($this->app->runningInConsole()) {
             $this->publishes([__DIR__.'/../config/insights.php' => config_path('insights.php')], 'amyla-insights-config');
-            $this->publishesMigrations([__DIR__.'/../database/migrations' => database_path('migrations')], 'amyla-insights-migrations');
+            // Keep the optional event table independent of the two published legacy migrations.
+            foreach (glob(__DIR__.'/../database/migrations/*.php') as $file) {
+                $tag = str_ends_with($file, '_create_amyla_insights_events_table.php')
+                    ? 'amyla-insights-events' : 'amyla-insights-migrations';
+                $this->publishesMigrations([$file => database_path('migrations/'.basename($file))], $tag);
+            }
             $this->callAfterResolving(Schedule::class, DeliverySchedule::register(...));
             $this->commands([InstallInsights::class, Doctor::class, SendReports::class, ReportStatus::class, ReviewReport::class, PruneReports::class]);
         }

@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Integration;
 
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\EventOutbox;
+use Amyla\Insights\Insights;
 use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
@@ -13,12 +15,13 @@ final class PostgresTest extends TestCase
 {
     public static function protocols(): iterable
     {
+        yield 'individual' => [4, '', ''];
         yield 'legacy' => [1, 'home', 'contact'];
         yield 'dynamic' => [2, 'home /', 'articles.show /articles/{post}'];
     }
 
     #[DataProvider('protocols')]
-    public function test_parallel_visits_produce_one_consistent_daily_report(int $version, string $home, string $second): void
+    public function test_parallel_writers_retain_every_observation(int $version, string $home, string $second): void
     {
         $password = getenv('AMYLA_TEST_PG_PASSWORD');
         $this->assertTrue(is_string($password) && $password !== '', 'Use a disposable local PostgreSQL service.');
@@ -51,6 +54,8 @@ final class PostgresTest extends TestCase
             'environment' => 'local', 'project' => 'example-site', 'site' => 'example.org',
             'revision' => 1, 'acknowledged' => 1,
         ]);
+        $events = require __DIR__.'/../../database/migrations/2027_01_01_000003_create_amyla_insights_events_table.php';
+        $events->up();
         $this->freezeTime();
         $day = now('UTC')->toDateString();
         $children = [];
@@ -63,6 +68,11 @@ final class PostgresTest extends TestCase
                 if ($pid === 0) {
                     try {
                         for ($count = 0; $count < 10; $count++) {
+                            if ($version === 4) {
+                                Insights::recordEvent('article.read', 'example.org');
+
+                                continue;
+                            }
                             app(DailyReports::class)->record('example.org', $day, [
                                 'pages' => $i % 2 ? $second : $home,
                                 'referrers' => 'direct',
@@ -85,6 +95,13 @@ final class PostgresTest extends TestCase
                 $results[] = pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0;
             }
             $this->assertSame([true, true, true, true], $results);
+            if ($version === 4) {
+                $this->assertTrue(DB::connection('lab')->getSchemaBuilder()->hasIndex(EventOutbox::TABLE, DB::getTablePrefix().'insights_events_due'));
+                $this->assertDatabaseCount(EventOutbox::TABLE, 40);
+                $this->assertSame(40, DB::table(EventOutbox::TABLE)->distinct()->count('event_id'));
+
+                return;
+            }
             $claims = iterator_to_array(app(DailyReports::class)->claim(10));
             $this->assertCount(1, $claims);
             $this->assertSame(40, $claims[0]['revision']);
@@ -107,6 +124,8 @@ final class PostgresTest extends TestCase
                 'site' => 'example.org', 'day' => $day, 'revision' => 41, 'lease' => $claims[0]['lease'],
             ]);
         } finally {
+            // Drop only the randomly prefixed fixture on the disposable connection.
+            DB::connection('lab')->getSchemaBuilder()->drop(EventOutbox::TABLE);
             $scope->down();
             $migration->down();
         }
