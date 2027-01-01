@@ -119,7 +119,7 @@ Choose a single schedule per sender database. On [Laravel Cloud](https://laravel
 - Each project ID and canonical domain pair gets a stable offset from 0 to 899 seconds after the start of each UTC quarter-hour. For example, project `beta-1` and site `site-1.beta-1.test` give 328 seconds. The command starts in minutes 05, 20, 35 and 50 and targets second 28 each time. Adding another site preserves this assignment.
 - The command exits without waiting when nothing is due. It visits sites in target order and gives priority to sites that missed their first turn in a previous run. A site always waits until its target second. All sites in a command share the same minute, so the planned waits total at most 59 seconds. HTTP requests can extend the overall runtime. The command claims the latest data just before sending and holds no database transaction or delivery lease while waiting. A missed minute or a start at least 60 seconds past a site's target leaves the work pending.
 - A regular command can start up to 16 requests. Each due site gets one turn before any site gets a second. Busy sites share spare requests in rounds. The starting site rotates for a partial round. If a site only had time to send new data, due retries get priority on its next turn.
-- A single busy v4 site can use all 16 requests for up to 1,600 events per quarter-hour when the receiver responds quickly and the project has enough capacity. A single event is also eligible.
+- A single busy v4 site can use all 16 requests for up to 16,000 events per quarter-hour when the receiver responds quickly and the project has enough capacity. A single event is also eligible.
 - Failed deliveries stay in the database until an eligible regular run. There is no minute retry task. A site scheduled for 10:05:28 that receives a 20-minute pause skips 10:20:28 and can send again at 10:35:28. No process sleeps through the pause.
 - Today's counts are provisional. A later revision replaces an earlier total, even across a UTC day boundary. A quiet site with no pending revision sends nothing. A missing day is different from a verified zero.
 - Test cold starts, lock contention and timeouts. More frequent runs can prevent hibernation. Allow up to 30 seconds for each production HTTP request, including a five-second connect timeout. The sender verifies TLS and refuses redirects. The schedule is a target cadence. A sleeping receiver, backoff or a missed run can delay updates.
@@ -218,6 +218,31 @@ The daily visitor key is a keyed digest scoped to the environment, project, site
 
 ### Delivery and recovery
 
-POST up to 100 events per site to `/api/v4/apps/{project}/analytics/events` with `schema_version`, `site` and `events`. The check endpoint uses the same prefix and ends in /check. A successful JSON response contains only an `acknowledged` list of submitted IDs. The receiver must commit before replying and treat identical retries as idempotent. Unknown IDs, conflicts and malformed replies leave the batch pending. Partial acknowledgements remove only the listed events. Repeated failures are retried individually. A lost lease cannot remove another worker's rows.
+### Batches and acknowledgements
+
+Upgrade the v4 receiver and apply its receipt migration before enabling this sender. POST up to 1,000 events for one canonical site to `/api/v4/apps/{project}/analytics/events`. The uncompressed JSON body includes `schema_version`, `site`, `events` and `meta`. It must fit in 512 KiB (524,288 bytes), so large observations can reduce the batch size. Any unsent suffix retains its previous eligibility and failure count. The check endpoint uses the same prefix and ends in /check.
+
+A successful event reply contains only an `acknowledged` list of submitted IDs. The receiver must commit before replying and treat identical retries as idempotent. Unknown IDs, conflicts and malformed replies leave events pending. Partial acknowledgements remove only the listed events. A lost lease cannot remove another worker's rows.
+
+On HTTP 409, 413 or 422 a rejected group is divided into two independently eligible halves. The existing lease field marks each group with a distinct expired lease. They remain separate even across command restarts. Each attempt still uses a request slot. A rejected single event stays in the outbox with backoff. Investigate permanent rejections. Rate limits, timeouts and server errors keep the batch together. An unsuccessful scheduled attempt can make the command report failure even if subsequent requests recover some events.
+
+### Delivery metadata and heartbeats
+
+Each v4 outbox request reports a release number (or `dev` or `unknown`), random run ID per site, UTC send time, batch number, scheduled target when applicable, pending count before sending, oldest pending age in seconds, number of retrying rows and a heartbeat flag. Pending counts include leased and delayed events for this site. An optional snapshot of the previous run gives request and failure counts, acknowledged events and elapsed milliseconds from the first batch preparation through the last response. It is repeated within the current run. Never add private branch names, paths, credentials, exception text or personal data.
+
+After six hours without a confirmed upload the managed schedule sends a heartbeat in the site's regular slot if the outbox is empty. The first idle slot starts this timer. A heartbeat has an empty event list and requires the exact JSON acknowledgement `{"heartbeat":true}`. It consumes the same run and rolling request budgets. Successful batches and heartbeats restart the quiet period. Manual runs send data only. Connection probes leave the heartbeat timer unchanged. The existing capture, delivery, environment and schedule gates still apply. The shared cache holds the timer and previous-run summary for seven days. A cache reset restarts observation, and hibernation or a pause can delay a heartbeat.
+
+### Loopback load test
+
+Use an isolated, migrated v4 lab and synthetic credentials. Set `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE`, `AMYLA_TEST_LAB_PORT` and `AMYLA_TEST_LAB_TOKEN`. Supply `AMYLA_TEST_PG_PASSWORD` and optionally `AMYLA_TEST_PG_PORT` for the disposable local PostgreSQL database `amyla_insights_ci`. Each PHP process creates a separate prefixed sender table. Use a separate database for the receiver. Run each size in a fresh process, allowing for the receiver's request limits.
+
+```sh
+AMYLA_TEST_BATCH_SIZE=500 vendor/bin/phpunit tests/Integration/EventLoadTest.php
+AMYLA_TEST_BATCH_SIZE=1000 vendor/bin/phpunit tests/Integration/EventLoadTest.php
+```
+
+The test confirms an idle heartbeat and drains 8,000 preloaded synthetic pageviews. Timings include claiming, metadata, encoding, loopback HTTP, receiver processing, acknowledgements and local settlement. They exclude fixture generation, startup, the heartbeat and any scheduled wait. Compare delivered IDs, receipts, body sizes and database time on the receiver. Results depend on the host, authentication cost, database and payload.
+
+### Retention
 
 Daily cleanup never deletes pending v4 rows. Monitor backlog age, failures and free space. A receiver can reject events outside its retention window. Investigate these with the receiver operator before any manual cleanup. Keep the application database protected and backed up. Run the separate Laravel-to-Rust test with a disposable event lab and the existing lab environment variables using `vendor/bin/phpunit tests/Integration/EventLabTest.php`.

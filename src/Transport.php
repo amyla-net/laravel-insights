@@ -16,6 +16,10 @@ use Throwable;
 
 final class Transport
 {
+    public const MAX_EVENTS = 1000;
+
+    public const MAX_BATCH_BYTES = 524_288;
+
     private const LIVE_TOKEN = 'AMYLA_INSIGHTS_LIVE_TOKEN';
 
     public function __construct(public readonly DeliveryBudget $budget = new DeliveryBudget) {}
@@ -98,10 +102,23 @@ final class Transport
     }
 
     /** @internal */
-    public function attemptEvents(string $site, array $events): DeliveryAttempt
+    public static function encodeBatch(string $site, array $events, ?array $meta): string
+    {
+        $batch = ['schema_version' => 4, 'site' => $site, 'events' => $events];
+        if ($meta !== null) {
+            $batch['meta'] = $meta;
+        }
+
+        return json_encode($batch, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** @internal */
+    public function attemptEvents(string $site, array $events, ?array $meta = null): DeliveryAttempt
     {
         if (Contract::version() !== 4 || ! in_array($site, Contract::sites(), true)
-            || $events === [] || count($events) > 100 || ! array_is_list($events)
+            || ($events === []) !== ($meta['heartbeat'] ?? false)
+            || ($events === [] && (config('insights.schedule') !== true || ! isset($meta['scheduled_at'])))
+            || count($events) > self::MAX_EVENTS || ! array_is_list($events)
             || ($destination = $this->destination()) === null) {
             return new DeliveryAttempt(Delivery::Retry);
         }
@@ -114,7 +131,10 @@ final class Transport
                 }
                 $ids[$event['id']] = true;
             }
-            $body = json_encode(['schema_version' => 4, 'site' => $site, 'events' => $events], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            $body = self::encodeBatch($site, $events, $meta);
+            if (strlen($body) > self::MAX_BATCH_BYTES) {
+                return new DeliveryAttempt(Delivery::Rejected, split: true);
+            }
             $response = $this->post($destination, $body);
             if ($response === null) {
                 return new DeliveryAttempt(Delivery::Deferred);
@@ -122,9 +142,13 @@ final class Transport
             if (! $this->isJsonOk($response)) {
                 $result = $this->outcome($response);
 
-                return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null);
+                return new DeliveryAttempt($result, $result === Delivery::Retry ? $this->retryAfter($response) : null,
+                    split: in_array($response->status(), [409, 413, 422], true));
             }
             $reply = json_decode($response->body(), false, flags: JSON_THROW_ON_ERROR);
+            if ($events === []) {
+                return new DeliveryAttempt((array) $reply === ['heartbeat' => true] ? Delivery::Accepted : Delivery::Retry);
+            }
             $ack = $reply->acknowledged ?? null;
             if (! is_array($ack) || count((array) $reply) !== 1) {
                 return new DeliveryAttempt(Delivery::Retry);

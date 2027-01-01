@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Amyla\Insights;
 
 use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -15,6 +16,13 @@ use LogicException;
 final class EventOutbox
 {
     public const TABLE = 'amyla_insights_events';
+
+    public function __construct(private readonly int $batchSize = Transport::MAX_EVENTS)
+    {
+        if ($batchSize < 1 || $batchSize > Transport::MAX_EVENTS) {
+            throw new InvalidArgumentException('Invalid batch size.');
+        }
+    }
 
     private function scope(): array
     {
@@ -83,26 +91,92 @@ final class EventOutbox
             $due->where('available_at', '>', 0);
         }
         $due->orderBy('available_at')->orderBy('id');
-        $first = (clone $due)->first(['site', 'failures']);
+        $first = (clone $due)->first(['site', 'failures', 'lease']);
         if ($first === null) {
             return null;
         }
         $site = $first->site;
-        // Isolate repeated failures and keep fresh events out of a rejected batch.
-        $size = $first->failures >= 2 ? 1 : 100;
-        $availability = $due->where('site', $site)->where('failures', $first->failures)->limit($size)->pluck('available_at', 'id');
+        // A split leaves two distinct, immediately expired leases. Keep the halves
+        // separate across process restarts without adding a column to existing installs.
+        $availability = $due->where('site', $site)->where('failures', $first->failures)
+            ->where('lease', $first->lease)->limit($this->batchSize)->pluck('available_at', 'id');
         $ids = $availability->keys();
         $lease = (string) Str::uuid();
         // Compare availability again under the write lock. Workers never share an active lease.
-        $this->due([$site], $completed)->whereIn('id', $ids)->update([
+        $this->due([$site], $completed)->where('lease', $first->lease)->whereIntegerInRaw('id', $ids)->update([
             'lease' => $lease, 'available_at' => Date::now('UTC')->timestamp + 120,
         ]);
-        $rows = $this->rows()->whereIn('id', $ids)->where('lease', $lease)->orderBy('id')->get();
+        $rows = $this->rows()->whereIntegerInRaw('id', $ids)->where('lease', $lease)->orderBy('id')->get();
         if ($rows->isEmpty()) {
             return null;
         }
 
-        return [$lease, $site, $rows, $availability];
+        return [$lease, $site, $rows, $availability, $first->lease];
+    }
+
+    private function restore(Builder $owned, Collection $availability, ?string $previous): void
+    {
+        foreach ($availability->groupBy(fn ($at) => $at, preserveKeys: true) as $at => $group) {
+            (clone $owned)->whereIntegerInRaw('id', $group->keys())->update(['lease' => $previous, 'available_at' => $at]);
+        }
+    }
+
+    private function metadata(DeliveryRun $run, string $site): array
+    {
+        $rows = $this->rows()->where('site', $site);
+        $at = $rows->getGrammar()->wrap('payload->at');
+        $stats = $rows->selectRaw("COUNT(*) AS pending, SUM(CASE WHEN failures > 0 THEN 1 ELSE 0 END) AS retries, MIN($at) AS oldest")->first();
+        $age = Date::now('UTC')->timestamp - (strtotime((string) $stats->oldest) ?: Date::now('UTC')->timestamp);
+
+        return $run->meta($site, (int) $stats->pending, (int) $stats->retries, $age);
+    }
+
+    /** Count the exact JSON envelope, event bytes and separating commas. */
+    private function pack(string $site, array $meta, Collection $rows, Builder $owned, Collection $availability, ?string $previous): array
+    {
+        $bytes = strlen(Transport::encodeBatch($site, [], $meta));
+        $events = [];
+        foreach ($rows as $index => $row) {
+            $event = json_decode($row->payload, true);
+            if (is_array($event) && ($event['id'] ?? null) === $row->event_id && TrackingEvent::valid($event)) {
+                $bytes += strlen(json_encode($event, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES)) + (int) ($events !== []);
+                if ($bytes > Transport::MAX_BATCH_BYTES && $index > 0) {
+                    // The unsent suffix never participated in this attempt.
+                    $tail = $availability->only($rows->slice($index)->pluck('id')->all());
+                    $this->restore($owned, $tail, $previous);
+                    $rows = $rows->take($index);
+                    break;
+                }
+                $events[] = $event;
+            }
+        }
+
+        return [$events, $rows];
+    }
+
+    private function split(Builder $owned, Collection $rows): void
+    {
+        DB::transaction(function () use ($owned, $rows): void {
+            foreach ($rows->split(2) as $half) {
+                (clone $owned)->whereIntegerInRaw('id', $half->pluck('id'))->update([
+                    'lease' => (string) Str::uuid(), 'failures' => DB::raw('failures + 1'),
+                    'available_at' => Date::now('UTC')->timestamp,
+                ]);
+            }
+        });
+    }
+
+    private function heartbeat(Transport $transport, DeliveryRun $run, string $site): bool
+    {
+        if (! $run->reserveHeartbeat($site) || $this->rows()->where('site', $site)->exists()) {
+            return true;
+        }
+
+        $attempt = $transport->attemptEvents($site, [], $run->meta($site, 0, 0, 0, heartbeat: true));
+        $attempt->deferProject();
+        $run->record($site, $attempt);
+
+        return in_array($attempt->result, [Delivery::Accepted, Delivery::Deferred], true);
     }
 
     public function send(
@@ -111,10 +185,13 @@ final class EventOutbox
         ?array $sites,
         bool $completed = false,
         ?bool $preferFresh = null,
+        ?DeliveryRun $run = null,
     ): bool {
         if (Contract::version() !== 4 || ! Insights::enabled() || config('insights.send_enabled') !== true) {
             return false;
         }
+        $run ??= new DeliveryRun;
+        $success = true;
         $nextSite = 0;
         $claimed = 0;
         while ($claimed < $limit && ! DeliveryAttempt::paused()) {
@@ -123,46 +200,56 @@ final class EventOutbox
             $claim = $this->claim($scope, $completed, preferFresh: $claimed === 0 && ($preferFresh ?? $limit > 1));
             if ($claim === null) {
                 if ($scope === $sites) {
+                    if ($claimed === 0 && isset($sites[0]) && count($sites) === 1 && ! $completed) {
+                        return $this->heartbeat($transport, $run, $sites[0]);
+                    }
                     break;
                 }
 
                 continue;
             }
             $claimed++;
-            [$lease, $site, $rows, $availability] = $claim;
-            $events = [];
-            foreach ($rows as $row) {
-                $event = json_decode($row->payload, true);
-                if (is_array($event) && ($event['id'] ?? null) === $row->event_id && TrackingEvent::valid($event)) {
-                    $events[] = $event;
-                }
-            }
-            $attempt = $events === [] ? new DeliveryAttempt(Delivery::Rejected) : $transport->attemptEvents($site, $events);
+            [$lease, $site, $rows, $availability, $previous] = $claim;
+            $owned = $this->rows()->where('lease', $lease)->whereIntegerInRaw('id', $rows->pluck('id'));
+            $meta = $this->metadata($run, $site);
+            [$events, $rows] = $this->pack($site, $meta, $rows, $owned, $availability, $previous);
+            $attempt = $events === [] ? new DeliveryAttempt(Delivery::Rejected) : $transport->attemptEvents($site, $events, $meta);
             $attempt->deferProject();
             $ack = $attempt->acknowledged;
-            $owned = $this->rows()->where('lease', $lease)->whereIn('id', $rows->pluck('id'));
             if ($attempt->result === Delivery::Deferred) {
-                // No request left this process. Restore each row's original eligibility.
-                foreach ($availability->groupBy(fn ($at) => $at, preserveKeys: true) as $at => $group) {
-                    (clone $owned)->whereIn('id', $group->keys())->update(['lease' => null, 'available_at' => $at]);
-                }
+                $this->restore($owned, $availability, $previous);
 
-                return true;
+                return $success;
+            }
+            if ($events !== []) {
+                $run->record($site, $attempt);
             }
             if ($ack !== []) {
-                (clone $owned)->whereIn('event_id', $ack)->delete();
+                $confirmed = array_flip($ack);
+                $ids = $rows->filter(fn ($row) => isset($confirmed[$row->event_id]))->pluck('id');
+                (clone $owned)->whereIntegerInRaw('id', $ids)->delete();
             }
             if (count($ack) !== $rows->count()) {
+                if ($attempt->split && $rows->count() > 1) {
+                    $this->split($owned, $rows);
+                    if ($claimed === $limit) {
+                        return false;
+                    }
+
+                    continue;
+                }
                 $owned->update([
-                    'lease' => null, 'failures' => DB::raw('failures + 1'),
+                    'lease' => $previous, 'failures' => DB::raw('failures + 1'),
                     'available_at' => Date::now('UTC')->ceilSecond()->timestamp
                         + DeliveryAttempt::retryDelay((int) $rows->max('failures'), $attempt->retryAfter),
                 ]);
-
-                return false;
+                if (! $attempt->split) {
+                    return false;
+                }
+                $success = false;
             }
         }
 
-        return true;
+        return $success;
     }
 }

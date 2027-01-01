@@ -7,7 +7,12 @@ namespace Amyla\Insights;
 /** @internal Acquire each lease only when the transport is ready to send. */
 final class DeliveryBatch
 {
-    public function __construct(private DailyReports $reports, private Transport $transport) {}
+    public readonly DeliveryRun $run;
+
+    public function __construct(private DailyReports $reports, private Transport $transport, array $schedule = [])
+    {
+        $this->run = new DeliveryRun($schedule);
+    }
 
     /**
      * @param  list<string>|null  $sites
@@ -24,9 +29,9 @@ final class DeliveryBatch
             return true;
         }
         if (Contract::version() === 4) {
-            $ok = app(EventOutbox::class)->send($this->transport, $limit, $sites, $completed, $preferFresh);
+            $ok = app(EventOutbox::class)->send($this->transport, $limit, $sites, $completed, $preferFresh, $this->run);
             if (! $ok && $output !== null) {
-                $output('Unconfirmed events remain in the outbox.');
+                $output('Insights delivery was not confirmed.');
             }
 
             return $ok;

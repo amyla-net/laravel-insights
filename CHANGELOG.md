@@ -6,6 +6,7 @@
 - Guide migration publication with `insights:install` and verify local settings with `insights:doctor`. The explicit `--connect` option verifies project and site access without sending counters.
 - Add optional background delivery on a stable second per site every 15 minutes. Share up to 16 requests per run across due sites and give missed sites priority next time. Retry pending work during regular runs and honor `Retry-After`. Scheduling stays off by default and requires no queue worker.
 - Coordinate manual sends, scheduled delivery and connection checks through a shared cache with atomic locks. Limit each project to 20 requests per rolling minute.
+- Batch up to 1,000 v4 events within 512 KiB including delivery diagnostics. Split rejected batches and report idle sites every six hours through the managed schedule. Upgrade the receiver first.
 - Add opt-in v4 event delivery with distinct IDs, UTC timestamps, a durable outbox and explicit per-event acknowledgements. Existing configurations retain their daily report format.
 
 ## 0.3.0 - 2026-12-29

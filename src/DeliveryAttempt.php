@@ -12,7 +12,7 @@ use Throwable;
 final readonly class DeliveryAttempt
 {
     /** @param list<string> $acknowledged */
-    public function __construct(public Delivery $result, public ?int $retryAfter = null, public array $acknowledged = []) {}
+    public function __construct(public Delivery $result, public ?int $retryAfter = null, public array $acknowledged = [], public bool $split = false) {}
 
     private static function key(): string
     {

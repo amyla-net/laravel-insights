@@ -8,6 +8,7 @@ use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\DeliveryAttempt;
 use Amyla\Insights\DeliveryBatch;
+use Amyla\Insights\DeliveryRun;
 use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Insights;
@@ -68,6 +69,12 @@ final class DispatchReports extends Command
 
         // A pause may expire between the start of this minute and a site's target second.
         $available = $outbox->pendingSites($configured, $minute->timestamp + 59);
+        if ($version === 4) {
+            foreach ($configured as $site) {
+                $target = $minute->timestamp + DeliverySchedule::offset($project, $site) % 60;
+                $available[$site] ??= DeliveryRun::heartbeatAt($site, $target);
+            }
+        }
         $plan = DeliverySchedule::plan($project, $available, $minute->timestamp);
         if ($plan === []) {
             return self::SUCCESS;
@@ -85,7 +92,7 @@ final class DispatchReports extends Command
         $backlog = array_intersect_key($previous['backlog'] ?? [], $plan);
         $round = $waiting;
         $remaining = self::REQUEST_LIMIT;
-        $batch = new DeliveryBatch($reports, $transport);
+        $batch = new DeliveryBatch($reports, $transport, $plan);
         $status = self::SUCCESS;
         while ($round !== []) {
             $next = [];
@@ -117,7 +124,8 @@ final class DispatchReports extends Command
 
                 unset($waiting[$site], $backlog[$site]);
                 $remaining--;
-                if ($ok) {
+                // A rejected event must not block its healthy siblings for another quarter-hour.
+                if ($ok || $batch->run->continueAfterRejection) {
                     $next[$site] = $at;
                     // If there is no second turn, old work goes first in the next slot.
                     if ($preferFresh) {
