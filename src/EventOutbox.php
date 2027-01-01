@@ -108,21 +108,20 @@ final class EventOutbox
         if (Contract::version() !== 4 || ! Insights::enabled() || config('insights.send_enabled') !== true) {
             return false;
         }
-        for ($i = 0; $i < $limit; $i++) {
-            if (DeliveryAttempt::paused()) {
-                break;
-            }
-            // Give each site one batch before spending the rest of a shared slot on backlog.
-            $scope = $sites !== null && isset($sites[$i]) ? [$sites[$i]] : $sites;
+        $nextSite = 0;
+        $claimed = 0;
+        while ($claimed < $limit && ! DeliveryAttempt::paused()) {
+            // Try each site once before using the remaining requests for the group's backlog.
+            $scope = isset($sites[$nextSite]) ? [$sites[$nextSite++]] : $sites;
             $claim = $this->claim($scope, $completed, $retriesOnly);
             if ($claim === null) {
-                if ($sites !== null && isset($sites[$i + 1])) {
-                    continue;
-                }
-                if ($scope === $sites || ($claim = $this->claim($sites, $completed, $retriesOnly)) === null) {
+                if ($scope === $sites) {
                     break;
                 }
+
+                continue;
             }
+            $claimed++;
             [$lease, $site, $rows] = $claim;
             $events = [];
             foreach ($rows as $row) {

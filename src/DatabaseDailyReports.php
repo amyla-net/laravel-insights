@@ -189,6 +189,10 @@ final class DatabaseDailyReports implements DailyReports
         $candidates = $query->orderBy('available_at')->orderBy('day')->orderBy('site')
             ->limit($limit)->get(['day', 'site', 'revision', 'acknowledged', 'failures', 'available_at']);
         foreach ($candidates as $candidate) {
+            // Another sender may have received Retry-After while the previous report was in flight.
+            if (DeliveryAttempt::paused()) {
+                return;
+            }
             $lease = (string) Str::uuid();
             $row = DB::transaction(function () use ($completed, $candidate, $sites, $lease, $retriesOnly) {
                 // Claim on the writer and read one snapshot under the same lock. The network

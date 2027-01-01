@@ -20,6 +20,7 @@ use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\DatabaseTestCase;
 
 final class IndividualEventsTest extends DatabaseTestCase
@@ -205,6 +206,40 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertTrue($outbox->send(app(Transport::class), 10, ['example.org']));
         $this->assertSame(1, $outbox->pending());
         $this->assertSame('other', $this->events()[0]['name']);
+    }
+
+    public function test_quiet_sites_do_not_consume_the_group_request_limit(): void
+    {
+        $sites = array_map(fn ($n) => sprintf('site-%02d.example.org', $n), range(1, 17));
+        config(['insights.sites' => $sites]);
+        Insights::recordEvent('eleventh', $sites[10]);
+        Insights::recordEvent('last', $sites[15]);
+        Insights::recordEvent('outside', $sites[16]);
+        Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
+
+        $this->artisan('insights:send --group=1')->assertSuccessful();
+        Http::assertSentCount(2);
+        $this->assertSame(['eleventh', 'last'], Http::recorded()->map(fn ($pair) => $pair[0]['events'][0]['name'])->all());
+        $this->assertSame(['outside'], array_column($this->events(), 'name'));
+        $this->artisan('insights:send --group=1')->assertSuccessful();
+        Http::assertSentCount(2);
+    }
+
+    #[TestWith([2, ['busy']])]
+    #[TestWith([3, []])]
+    public function test_group_limits_count_claimed_batches_and_give_other_sites_a_turn_before_backlog(int $limit, array $pending): void
+    {
+        config(['insights.sites' => ['a.example.org', 'b.example.org', 'c.example.org']]);
+        for ($i = 0; $i < 101; $i++) {
+            Insights::recordEvent('busy', 'a.example.org');
+        }
+        Insights::recordEvent('single', 'c.example.org');
+        Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
+
+        $this->artisan("insights:send --group=1 --limit=$limit")->assertSuccessful();
+        Http::assertSentCount($limit);
+        $this->assertSame('c.example.org', Http::recorded()[1][0]['site']);
+        $this->assertSame($pending, array_column($this->events(), 'name'));
     }
 
     public function test_a_confirmed_action_survives_a_later_response_error(): void

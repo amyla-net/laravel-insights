@@ -6,6 +6,8 @@ namespace Tests\Feature;
 
 use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
+use Amyla\Insights\Delivery;
+use Amyla\Insights\DeliveryAttempt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Tests\DatabaseTestCase;
@@ -58,6 +60,34 @@ final class CommandsTest extends DatabaseTestCase
         $this->artisan('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'failures' => 0, 'lease' => null]);
+    }
+
+    public function test_a_pause_published_during_delivery_leaves_the_next_day_unclaimed(): void
+    {
+        $this->travelTo('2026-12-29 12:00:00 UTC');
+        $this->setupSender();
+        $reports = app(DailyReports::class);
+        $reports->record('example.org', '2026-12-28');
+        $reports->record('example.org', '2026-12-29');
+        Http::fake(function ($request) {
+            if ($request['date'] === '2026-12-28') {
+                // A parallel retry received Retry-After while this request was in flight.
+                (new DeliveryAttempt(Delivery::Retry, 60))->deferProject();
+            }
+
+            return Http::response(['status' => 'accepted']);
+        });
+
+        $this->artisan('insights:send')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-28', 'acknowledged' => 1]);
+        $this->assertDatabaseHas('amyla_insights_days', [
+            'day' => '2026-12-29', 'acknowledged' => 0, 'lease' => null, 'available_at' => 0, 'failures' => 0,
+        ]);
+        $this->travel(60)->seconds();
+        $this->artisan('insights:send')->assertSuccessful();
+        Http::assertSentCount(2);
+        $this->assertSame([], $reports->pending());
     }
 
     public function test_a_verified_zero_never_overwrites_a_day_and_rejections_need_review(): void
