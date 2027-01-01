@@ -20,12 +20,9 @@ interface DailyReports
 
     /**
      * @param  list<string>  $sites
-     * @return list<string> Sites with at least one due revision, oldest due first, without acquiring a lease.
+     * @return array<string, int> Earliest availability per site up to the given timestamp, without a lease.
      */
-    public function pendingSites(array $sites): array;
-
-    /** @return list<string> Sites with a due failure, oldest retry first. */
-    public function retrySites(int $limit = 20): array;
+    public function pendingSites(array $sites, int $through): array;
 
     /**
      * Lease each report as it is consumed, never the entire batch up front.
@@ -33,7 +30,7 @@ interface DailyReports
      * @param  list<string>|null  $sites  Optional managed schedule group.
      * @return iterable<Claim>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $retriesOnly = false): iterable;
+    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable;
 
     /** @param  Claim  $claim */
     public function settle(array $claim, Delivery $result, ?int $retryAfter = null): void;

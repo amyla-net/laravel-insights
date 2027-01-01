@@ -71,7 +71,7 @@ final class CommandsTest extends DatabaseTestCase
         $reports->record('example.org', '2026-12-29');
         Http::fake(function ($request) {
             if ($request['date'] === '2026-12-28') {
-                // A parallel retry received Retry-After while this request was in flight.
+                // A parallel sender received Retry-After while this request was in flight.
                 (new DeliveryAttempt(Delivery::Retry, 60))->deferProject();
             }
 

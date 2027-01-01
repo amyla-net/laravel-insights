@@ -186,6 +186,8 @@ final class PostgresTest extends TestCase
                 $results[] = pcntl_wifexited($status) && pcntl_wexitstatus($status) === 0;
             }
             $this->assertSame([true, true, true, true], $results);
+            $store = $version === 4 ? app(EventOutbox::class) : app(DailyReports::class);
+            $this->assertSame(['example.org' => 0], $store->pendingSites(['example.org'], now('UTC')->timestamp));
             if ($version === 4) {
                 $this->assertTrue(DB::connection('lab')->getSchemaBuilder()->hasIndex(EventOutbox::TABLE, DB::getTablePrefix().'insights_events_due'));
                 $this->assertDatabaseCount(EventOutbox::TABLE, 40);

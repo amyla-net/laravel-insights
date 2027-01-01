@@ -172,46 +172,41 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->assertSame(0, $this->nextClaim()['failures']);
     }
 
-    public function test_retry_scan_respects_the_server_minimum_leases_and_scope_and_only_retries_failures(): void
+    public function test_pending_sites_respect_server_minimum_leases_and_scope_without_claiming_early(): void
     {
         $this->reports->record('example.org', self::PREVIOUS);
         $this->reports->settle($this->nextClaim(), Delivery::Retry, 7200);
-        $seconds = DB::table('amyla_insights_days')->value('available_at') - now('UTC')->timestamp;
+        $available = DB::table('amyla_insights_days')->value('available_at');
+        $seconds = $available - now('UTC')->timestamp;
         $this->assertGreaterThanOrEqual(7200, $seconds);
         $this->assertLessThanOrEqual(7230, $seconds);
-
-        $this->reports->record('example.org', self::DAY);
         $this->reports->record('example.com', self::DAY);
-        $retries = fn () => iterator_to_array($this->reports->claim(10, retriesOnly: true));
-        $this->travel($seconds - 1)->seconds();
-        $this->assertSame(['example.com', 'example.org'], $this->reports->pendingSites(Contract::sites()));
-        $this->assertSame([], $this->reports->retrySites());
-        $this->assertSame([], $retries());
-        $this->travel(1)->second();
-        $this->assertSame(['example.org'], $this->reports->retrySites());
-        $this->assertSame(['example.org'], $this->reports->pendingSites(['example.org', 'unrelated.org']));
+        $pending = fn ($through) => $this->reports->pendingSites(Contract::sites(), $through);
+        $claims = fn () => iterator_to_array($this->reports->claim(1, sites: ['example.org']));
 
+        $this->travel($seconds - 1)->seconds();
+        $this->assertSame(['example.com' => 0], $pending($available - 1));
+        $this->assertSame(['example.com' => 0, 'example.org' => $available], $pending($available));
+        $this->assertSame([], $claims());
         config(['insights.project' => 'different-site']);
-        $this->assertSame([], $this->reports->retrySites());
-        $this->assertSame([], $this->reports->pendingSites(Contract::sites()));
+        $this->assertSame([], $pending($available));
         config(['insights.project' => 'example-site']);
 
-        $retry = $retries();
-        $this->assertCount(1, $retry);
-        $this->assertSame(self::PREVIOUS, $retry[0]['day']);
-        $this->assertSame([], $this->reports->retrySites());
-        $this->assertSame([], $retries());
+        $this->travel(1)->second();
+        $retry = $claims()[0];
+        $this->assertSame(self::PREVIOUS, $retry['day']);
+        $this->assertSame(['example.com' => 0], $pending($available));
+        $this->assertSame([], $claims());
         $this->travel(120)->seconds();
-        $replacement = $retries()[0];
-        $this->reports->settle($retry[0], Delivery::Accepted);
+        $replacement = $claims()[0];
+        $this->reports->settle($retry, Delivery::Accepted);
         $this->reports->settle($replacement, Delivery::Conflict);
-        $this->assertSame([], $this->reports->retrySites());
-        $this->assertSame([], $retries());
+        $this->assertSame([], $claims());
         $this->assertDatabaseHas('amyla_insights_days', ['day' => self::PREVIOUS, 'blocked' => 'conflict']);
-        $this->assertCount(2, $this->pending());
+        $this->assertCount(1, $this->pending());
     }
 
-    public function test_retry_sites_are_distinct_and_limited_by_earliest_due_failure(): void
+    public function test_pending_sites_are_distinct_and_ordered_by_earliest_availability(): void
     {
         $this->reports->record('example.org', self::DAY);
         $this->reports->record('example.org', self::PREVIOUS);
@@ -219,14 +214,10 @@ final class DailyReportsTest extends DatabaseTestCase
         foreach ($this->pending() as $claim) {
             $this->reports->settle($claim, Delivery::Retry, $claim['site'] === 'example.org' ? 100 : 200);
         }
-        $this->travel(240)->seconds();
-        $this->assertSame(['example.org'], $this->reports->retrySites(1));
-        $this->assertSame(['example.org', 'example.com'], $this->reports->retrySites());
-        $this->assertSame(['example.org', 'example.com'], $this->reports->pendingSites(Contract::sites()));
-
+        $through = now('UTC')->timestamp + 240;
+        $this->assertSame(['example.org', 'example.com'], array_keys($this->reports->pendingSites(Contract::sites(), $through)));
         config(['insights.enabled' => false]);
-        $this->assertSame([], $this->reports->retrySites());
-        $this->assertSame([], $this->reports->pendingSites(Contract::sites()));
+        $this->assertSame([], $this->reports->pendingSites(Contract::sites(), $through));
     }
 
     public function test_oversized_retry_hints_cannot_overflow_or_prevent_normal_expiry(): void
@@ -234,7 +225,7 @@ final class DailyReportsTest extends DatabaseTestCase
         $this->reports->record('example.org', self::DAY);
         $this->reports->settle($this->nextClaim(), Delivery::Retry, PHP_INT_MAX);
         $this->travel(179)->days();
-        $this->assertSame([], $this->reports->retrySites());
+        $this->assertSame([], $this->reports->pendingSites(Contract::sites(), now('UTC')->timestamp));
         $this->assertSame([], $this->pending());
         $this->travel(1)->day();
         $this->assertSame(1, $this->reports->prune());

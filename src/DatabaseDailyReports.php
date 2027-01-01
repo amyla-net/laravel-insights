@@ -129,7 +129,7 @@ final class DatabaseDailyReports implements DailyReports
             && $day < Date::today('UTC')->toDateString() && $this->insert($site, $day, $totals);
     }
 
-    private function due(bool $completed, bool $retriesOnly = false): Builder
+    private function due(bool $completed, ?int $availableBy = null): Builder
     {
         $through = Date::today('UTC');
         if ($completed) {
@@ -139,52 +139,36 @@ final class DatabaseDailyReports implements DailyReports
         return $this->rows()->whereIn('site', Contract::sites())
             ->whereBetween('day', [Contract::earliest(), $through->toDateString()])
             ->whereColumn('revision', '>', 'acknowledged')
-            ->when($retriesOnly, fn (Builder $rows) => $rows->where('failures', '>', 0))
             ->whereNull('blocked')
-            ->where('available_at', '<=', Date::now('UTC')->timestamp);
+            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
     }
 
-    private function sitesByDueTime(bool $retriesOnly): Builder
-    {
-        return $this->due(false, $retriesOnly)->groupBy('site')
-            ->orderByRaw('MIN(available_at)')->orderBy('site');
-    }
-
-    public function pendingSites(array $sites): array
+    public function pendingSites(array $sites, int $through): array
     {
         if (! Insights::enabled() || $sites === []) {
             return [];
         }
 
-        return $this->sitesByDueTime(false)->whereIn('site', $sites)->pluck('site')->all();
-    }
-
-    public function retrySites(int $limit = 20): array
-    {
-        if (! Insights::enabled() || $limit < 1) {
-            return [];
-        }
-
-        return $this->sitesByDueTime(true)->limit($limit)->pluck('site')->all();
+        return $this->due(false, $through)->whereIn('site', $sites)
+            ->selectRaw('site, MIN(available_at) AS due_at')->groupBy('site')
+            ->orderBy('due_at')->orderBy('site')->pluck('due_at', 'site')->all();
     }
 
     /**
      * @param  list<string>|null  $sites
      * @return iterable<array{site:string, day:string, lease:string, revision:int, failures:int, payload:array}>
      */
-    public function claim(int $limit, bool $completed = false, ?array $sites = null, bool $retriesOnly = false): iterable
+    public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable
     {
         if (! Insights::enabled() || Contract::version() === 4) {
             return;
         }
 
-        $query = $this->due($completed, $retriesOnly);
+        $query = $this->due($completed);
         if ($sites !== null) {
-            $query->whereIn('site', $sites);
-        }
-        if ($sites !== null && ! $retriesOnly) {
             // Reserve capacity for current totals even while draining an old backlog.
-            $query->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
+            $query->whereIn('site', $sites)
+                ->orderByRaw('CASE WHEN day = ? THEN 0 ELSE 1 END', [Date::today('UTC')->toDateString()]);
         }
         $candidates = $query->orderBy('available_at')->orderBy('day')->orderBy('site')
             ->limit($limit)->get(['day', 'site', 'revision', 'acknowledged', 'failures', 'available_at']);
@@ -194,13 +178,13 @@ final class DatabaseDailyReports implements DailyReports
                 return;
             }
             $lease = (string) Str::uuid();
-            $row = DB::transaction(function () use ($completed, $candidate, $sites, $lease, $retriesOnly) {
+            $row = DB::transaction(function () use ($completed, $candidate, $sites, $lease) {
                 // Claim on the writer and read one snapshot under the same lock. The network
                 // request happens after commit. Never undo a competing worker's acknowledgement or backoff.
-                $claim = $this->due($completed, $retriesOnly)->where('site', $candidate->site)->where('day', $candidate->day)
+                $claim = $this->due($completed)->where('site', $candidate->site)->where('day', $candidate->day)
                     ->where('acknowledged', $candidate->acknowledged)->where('failures', $candidate->failures)
                     ->where('available_at', $candidate->available_at);
-                if ($sites === null && ! $retriesOnly) {
+                if ($sites === null) {
                     // Manual runs retain their original selection. Scheduled groups take the latest
                     // revision so traffic during a slow earlier request cannot starve a busy site.
                     $claim->where('revision', $candidate->revision);

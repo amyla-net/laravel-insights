@@ -52,12 +52,22 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             fn ($command) => str_contains($command ?? '', 'insights:')));
     }
 
-    public function test_provider_registers_the_slot_and_retry_only_once_on_the_application_schedule(): void
+    public function test_one_site_registers_only_its_regular_slot_on_the_application_schedule(): void
     {
         $commands = $this->managedCommands(true);
-        $this->assertCount(2, $commands);
+        $this->assertCount(1, $commands);
         $this->assertStringContainsString('insights:dispatch '.array_key_first(DeliverySchedule::slots()), $commands[0]);
-        $this->assertStringContainsString('insights:dispatch retry', $commands[1]);
+        $schedule = app(Schedule::class);
+        $due = [];
+        foreach (range(0, 59) as $minute) {
+            $this->travelTo(now('UTC')->startOfHour()->addMinutes($minute));
+            foreach ($schedule->dueEvents($this->app) as $event) {
+                if ($event->command === $commands[0]) {
+                    $due[] = $minute;
+                }
+            }
+        }
+        $this->assertSame([1, 16, 31, 46], $due);
     }
 
     public function test_provider_registers_nothing_when_scheduling_is_disabled(): void
@@ -73,7 +83,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             $event->finish($this->app, 0);
             $event->finish($this->app, 1);
         }
-        Log::shouldHaveReceived('warning')->twice()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
+        Log::shouldHaveReceived('warning')->once()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
     }
 
     private function sites(int $count): array
@@ -91,12 +101,6 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         config(['insights.schedule' => true, 'insights.sites' => $this->sites(32)]);
 
         $events = $this->schedule();
-        $retry = array_pop($events);
-        $this->assertStringContainsString('insights:dispatch retry', $retry->command);
-        $this->assertSame('* * * * *', $retry->expression);
-        $this->assertTrue($retry->onOneServer && $retry->withoutOverlapping);
-        $this->assertTrue($retry->runInBackground);
-        $this->assertFalse($retry->isRepeatable());
         $this->assertCount(count(DeliverySchedule::slots()), $events);
         foreach ($events as $index => $event) {
             $minute = array_keys(DeliverySchedule::slots())[$index];
@@ -135,7 +139,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->assertEqualsCanonicalizing([...$this->sites(32), $site], array_merge(...array_values($slots)));
     }
 
-    public function test_direct_slots_send_only_their_own_sites_and_retry_never_sends_new_traffic(): void
+    public function test_direct_slots_send_only_their_own_sites(): void
     {
         config(['insights.sites' => $this->sites(32), 'insights.schedule' => true]);
         foreach (Contract::sites() as $site) {
@@ -143,7 +147,6 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         }
         Http::fake(fn () => Http::response(['status' => 'accepted']));
         $this->artisan('insights:dispatch 15')->assertExitCode(2);
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
         Http::assertNothingSent();
         foreach (DeliverySchedule::slots() as $minute => $sites) {
             $this->travelTo(now('UTC')->startOfHour()->addMinutes($minute));
@@ -156,22 +159,33 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         Http::assertSentCount(32);
     }
 
-    public function test_minute_retry_honours_the_server_minimum_and_skips_new_revisions_on_other_sites(): void
+    #[TestWith([900, '10:16:48'])]
+    #[TestWith([901, '10:31:48'])]
+    #[TestWith([1200, '10:31:48'])]
+    public function test_delivery_resumes_in_the_first_regular_slot_allowed_by_retry_after(int $seconds, string $next): void
     {
         config(['insights.schedule' => true]);
+        $this->travelTo('2026-12-29 10:01:00 UTC');
         Insights::recordEvent('order.completed', 'example.org');
-        Http::fakeSequence()->pushStatus(503)->push([], 429, ['Retry-After' => '180'])->push(['status' => 'accepted']);
-        $this->artisan('insights:send')->assertFailed();
+        Http::fakeSequence()->push([], 429, ['Retry-After' => (string) $seconds])->push(['status' => 'accepted']);
+        $this->artisan('insights:dispatch 1')->assertFailed();
+        $this->assertSame('10:01:48', now('UTC')->format('H:i:s'));
         Insights::recordEvent('order.completed', 'example.com');
-        $this->travel(1)->minute();
-        $this->artisan('insights:dispatch retry')->assertFailed();
-        $this->travel(2)->minutes();
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
+        $this->travelTo('2026-12-29 10:02:00 UTC');
+        $this->artisan('insights:dispatch 2')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->travelTo('2026-12-29 10:16:00 UTC');
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        if ($seconds > 900) {
+            Http::assertSentCount(1);
+            Sleep::assertSleptTimes(1);
+            $this->travelTo('2026-12-29 10:31:00 UTC');
+            $this->artisan('insights:dispatch 1')->assertSuccessful();
+        }
+        $this->assertSame($next, now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
-        $this->travel(2)->minutes();
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
-        Http::assertSentCount(3);
-        $this->assertSame(['example.com'], app(DailyReports::class)->pendingSites(Contract::sites()));
+        $this->assertSame(Http::recorded()[0][0]->body(), Http::recorded()[1][0]->body());
+        $this->assertDatabaseHas('amyla_insights_days', ['site' => 'example.com', 'acknowledged' => 0, 'lease' => null]);
     }
 
     public function test_background_dispatch_waits_for_the_absolute_second_and_reads_the_latest_revision(): void
@@ -182,7 +196,6 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->travelTo('2026-12-29 10:05:04.250000 UTC');
         Http::fake(fn () => Http::response(['status' => 'accepted']));
         $this->artisan('insights:dispatch 5')->assertSuccessful();
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
         Sleep::assertNeverSlept();
         Http::assertNothingSent();
 
@@ -243,7 +256,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         Http::assertSentCount(2);
     }
 
-    public function test_retries_use_the_same_second_and_respect_the_outbox_backoff(): void
+    public function test_a_failure_without_a_hint_waits_for_the_next_regular_slot(): void
     {
         $site = 'site-1.beta-1.test';
         config(['insights.project' => 'beta-1', 'insights.sites' => [$site], 'insights.schedule' => true]);
@@ -253,11 +266,13 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->artisan('insights:dispatch 5')->assertFailed();
         $this->assertSame('10:05:28', now('UTC')->format('H:i:s'));
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 0, 'failures' => 1]);
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
         Http::assertSentCount(1);
-        $this->travelTo('2026-12-29 10:07:00 UTC');
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
-        $this->assertSame('10:07:28', now('UTC')->format('H:i:s'));
+        $this->travelTo('2026-12-29 10:06:00 UTC');
+        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        Http::assertSentCount(1);
+        $this->travelTo('2026-12-29 10:20:00 UTC');
+        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->assertSame('10:20:28', now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 1, 'failures' => 0]);
     }

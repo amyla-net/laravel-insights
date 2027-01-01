@@ -21,11 +21,16 @@ final readonly class DeliveryAttempt
 
     public static function paused(): bool
     {
+        return self::pausedUntil() > Date::now('UTC')->timestamp;
+    }
+
+    public static function pausedUntil(): int
+    {
         try {
-            return (int) Cache::get(self::key(), 0) > Date::now('UTC')->timestamp;
+            return (int) Cache::get(self::key(), 0);
         } catch (Throwable) {
             // The row-level delay remains durable even when shared cache is unavailable.
-            return false;
+            return 0;
         }
     }
 
@@ -49,10 +54,12 @@ final readonly class DeliveryAttempt
 
     public static function retryDelay(int $failures, ?int $retryAfter): int
     {
-        $half = min(1800, 30 * (2 ** min(6, $failures)));
-        // Keep jitter even if every sender gets the same Retry-After. A delay beyond
-        // the receiver retention window is clamped to avoid timestamp overflow.
         $minimum = min($retryAfter ?? 0, 180 * 86400);
+        if (config('insights.schedule') === true) {
+            // The staggered schedule already spaces retries. Guard against immediate manual repeats.
+            return max(60, $minimum);
+        }
+        $half = min(1800, 30 * (2 ** min(6, $failures)));
 
         return max($half, $minimum) + random_int(0, $half);
     }

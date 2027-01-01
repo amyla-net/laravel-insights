@@ -58,41 +58,42 @@ final class EventOutbox
         }, attempts: 3);
     }
 
-    private function due(?array $sites, bool $completed, bool $retriesOnly): Builder
+    private function due(?array $sites, bool $completed, ?int $availableBy = null): Builder
     {
         return $this->rows()->whereIn('site', Contract::sites())
             ->when($sites !== null, fn (Builder $query) => $query->whereIn('site', $sites))
-            ->when($retriesOnly, fn (Builder $query) => $query->where('failures', '>', 0))
             ->when($completed, fn (Builder $query) => $query->where('day', '<', Date::today('UTC')->toDateString()))
-            ->where('available_at', '<=', Date::now('UTC')->timestamp);
+            ->where('available_at', '<=', $availableBy ?? Date::now('UTC')->timestamp);
     }
 
-    public function pendingSites(array $sites): array
+    /** @return array<string, int> Earliest availability per site, without a lease. */
+    public function pendingSites(array $sites, int $through): array
     {
-        return $this->due($sites, false, false)->groupBy('site')
-            ->orderByRaw('MIN(available_at)')->orderBy('site')->pluck('site')->all();
+        return $this->due($sites, false, $through)
+            ->selectRaw('site, MIN(available_at) AS due_at')->groupBy('site')
+            ->orderBy('due_at')->orderBy('site')->pluck('due_at', 'site')->all();
     }
 
-    public function retrySites(int $limit): array
+    private function claim(?array $sites, bool $completed, bool $preferFresh): ?array
     {
-        return $this->due(null, false, true)->groupBy('site')
-            ->orderByRaw('MIN(available_at)')->orderBy('site')->limit($limit)->pluck('site')->all();
-    }
-
-    private function claim(?array $sites, bool $completed, bool $retriesOnly): ?array
-    {
-        $due = $this->due($sites, $completed, $retriesOnly);
-        $first = (clone $due)->orderBy('available_at')->orderBy('id')->first(['site', 'failures']);
+        // Fresh rows have available_at = 0. Reserve a turn for due retries and expired leases.
+        // A failed retry moves behind other waiting events on its next attempt.
+        $due = $this->due($sites, $completed);
+        if (! $preferFresh && (clone $due)->where('available_at', '>', 0)->exists()) {
+            $due->where('available_at', '>', 0);
+        }
+        $due->orderBy('available_at')->orderBy('id');
+        $first = (clone $due)->first(['site', 'failures']);
         if ($first === null) {
             return null;
         }
         $site = $first->site;
-        // Repeatedly rejected batches must not keep an unrelated observation stuck forever.
+        // Isolate repeated failures and keep fresh events out of a rejected batch.
         $size = $first->failures >= 2 ? 1 : 100;
-        $ids = $due->where('site', $site)->orderBy('available_at')->orderBy('id')->limit($size)->pluck('id');
+        $ids = $due->where('site', $site)->where('failures', $first->failures)->limit($size)->pluck('id');
         $lease = (string) Str::uuid();
         // Compare availability again under the write lock. Workers never share an active lease.
-        $this->due([$site], $completed, $retriesOnly)->whereIn('id', $ids)->update([
+        $this->due([$site], $completed)->whereIn('id', $ids)->update([
             'lease' => $lease, 'available_at' => Date::now('UTC')->timestamp + 120,
         ]);
         $rows = $this->rows()->whereIn('id', $ids)->where('lease', $lease)->orderBy('id')->get();
@@ -103,7 +104,7 @@ final class EventOutbox
         return [$lease, $site, $rows];
     }
 
-    public function send(Transport $transport, int $limit, ?array $sites, bool $completed = false, bool $retriesOnly = false): bool
+    public function send(Transport $transport, int $limit, ?array $sites, bool $completed = false): bool
     {
         if (Contract::version() !== 4 || ! Insights::enabled() || config('insights.send_enabled') !== true) {
             return false;
@@ -113,7 +114,7 @@ final class EventOutbox
         while ($claimed < $limit && ! DeliveryAttempt::paused()) {
             // Try each site once before using the remaining requests for the group's backlog.
             $scope = isset($sites[$nextSite]) ? [$sites[$nextSite++]] : $sites;
-            $claim = $this->claim($scope, $completed, $retriesOnly);
+            $claim = $this->claim($scope, $completed, preferFresh: $claimed === 0 && $limit > 1);
             if ($claim === null) {
                 if ($scope === $sites) {
                     break;

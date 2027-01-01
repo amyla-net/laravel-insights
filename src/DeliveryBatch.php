@@ -17,14 +17,13 @@ final class DeliveryBatch
         int $limit,
         ?array $sites,
         bool $completed = false,
-        bool $retriesOnly = false,
         ?callable $output = null,
     ): bool {
         if (DeliveryAttempt::paused()) {
             return true;
         }
         if (Contract::version() === 4) {
-            $ok = app(EventOutbox::class)->send($this->transport, $limit, $sites, $completed, $retriesOnly);
+            $ok = app(EventOutbox::class)->send($this->transport, $limit, $sites, $completed);
             if (! $ok && $output !== null) {
                 $output('Unconfirmed events remain in the outbox.');
             }
@@ -32,7 +31,7 @@ final class DeliveryBatch
             return $ok;
         }
         $success = true;
-        foreach ($this->reports->claim($limit, $completed, $sites, $retriesOnly) as $claim) {
+        foreach ($this->reports->claim($limit, $completed, $sites) as $claim) {
             $attempt = $this->transport->attempt($claim['payload']);
             $attempt->deferProject();
             $this->reports->settle($claim, $attempt->result, $attempt->retryAfter);

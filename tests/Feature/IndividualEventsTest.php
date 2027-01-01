@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use Amyla\Insights\DailyReports;
-use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\Http\Middleware\TrackPageview;
 use Amyla\Insights\Insights;
@@ -276,26 +275,54 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertDatabaseCount(EventOutbox::TABLE, 1);
     }
 
-    public function test_project_pause_covers_new_sites_and_retry_only_sends_failed_ids(): void
+    public function test_a_project_pause_defers_new_sites_and_reuses_the_original_event_id_in_the_next_slot(): void
     {
         Sleep::fake(syncWithCarbon: true);
         $this->travelTo('2026-12-29 10:01:00 UTC');
         config(['insights.schedule' => true]);
         Insights::recordEvent('first', 'example.org');
         $id = $this->events()[0]['id'];
-        Http::fakeSequence()->push([], 429, ['Retry-After' => '600'])->push(['acknowledged' => [$id]]);
-        $slot = intdiv(DeliverySchedule::offset('example-site', 'example.org'), 60);
-        $this->artisan("insights:dispatch $slot")->assertFailed();
+        Http::fakeSequence()->push([], 429, ['Retry-After' => '900'])->push(['acknowledged' => [$id]]);
+        $this->artisan('insights:dispatch 1')->assertFailed();
         Insights::recordEvent('new', 'example.com');
-        $this->travel(599)->seconds();
+        $this->travelTo('2026-12-29 10:02:00 UTC');
+        $this->artisan('insights:dispatch 2')->assertSuccessful();
+        $this->travelTo('2026-12-29 10:15:59 UTC');
         $this->artisan('insights:send')->assertSuccessful();
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
         Http::assertSentCount(1);
         $this->assertDatabaseCount(EventOutbox::TABLE, 2);
-        $this->travel(32)->seconds();
-        $this->artisan('insights:dispatch retry')->assertSuccessful();
+
+        $this->travel(1)->second();
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->assertSame('10:16:48', now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
+        $this->assertSame($id, Http::recorded()[1][0]['events'][0]['id']);
         $this->assertSame(['new'], array_column($this->events(), 'name'));
+    }
+
+    public function test_a_busy_site_retries_old_events_in_its_regular_slot_even_with_two_full_new_batches(): void
+    {
+        Sleep::fake(syncWithCarbon: true);
+        $this->travelTo('2026-12-29 10:01:00 UTC');
+        config(['insights.schedule' => true]);
+        Insights::recordEvent('first', 'example.org');
+        $id = $this->events()[0]['id'];
+        Http::fake(fn ($request) => Http::recorded()->isEmpty()
+            ? Http::response([], 503)
+            : Http::response(['acknowledged' => array_column($request['events'], 'id')]));
+        $this->artisan('insights:dispatch 1')->assertFailed();
+        for ($i = 0; $i < 200; $i++) {
+            Insights::recordEvent('new', 'example.org');
+        }
+        $this->travelTo('2026-12-29 10:16:00 UTC');
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        Http::assertSentCount(3);
+        $this->assertCount(100, Http::recorded()[1][0]['events']);
+        $this->assertSame([$id], array_column(Http::recorded()[2][0]['events'], 'id'));
+        $this->assertDatabaseCount(EventOutbox::TABLE, 100);
+        $this->travelTo('2026-12-29 10:31:00 UTC');
+        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 
     public function test_scheduled_events_are_claimed_only_after_the_wait_and_only_for_the_due_site(): void

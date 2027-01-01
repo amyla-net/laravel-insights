@@ -5,15 +5,13 @@ declare(strict_types=1);
 namespace Amyla\Insights;
 
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\Log;
 
 /** @internal */
 final class DeliverySchedule
 {
-    // Reserve four of the project's 20 requests per minute for failed deliveries.
-    public const RETRY_LIMIT = 4;
-
-    private const REGULAR_LIMIT = 20 - self::RETRY_LIMIT;
+    private const REQUEST_LIMIT = 16;
 
     public static function offset(string $project, string $site): int
     {
@@ -39,25 +37,31 @@ final class DeliverySchedule
     }
 
     /**
-     * @param  list<string>  $sites  Sites with due work, oldest first.
+     * @param  array<string, int>  $available  Earliest availability per site, oldest first.
      * @return list<array{site: string, at: int, limit: int}>
      */
-    public static function plan(string $project, array $sites, int $minuteStart, bool $retry): array
+    public static function plan(string $project, array $available, int $minuteStart): array
     {
-        // Rotate before sorting by time so early seconds cannot monopolize a crowded slot.
-        if (! $retry && count($sites) * 2 > self::REGULAR_LIMIT) {
-            $start = intdiv($minuteStart, 900) % count($sites);
-            $sites = array_slice([...$sites, ...$sites], $start, min(12, count($sites)));
+        if ($available === []) {
+            return [];
+        }
+        $now = Date::now('UTC')->timestamp;
+        $pause = DeliveryAttempt::pausedUntil();
+        $plan = [];
+        foreach ($available as $site => $due) {
+            $at = $minuteStart + self::offset($project, $site) % 60;
+            if (max($now, $at) >= max($due, $pause)) {
+                $plan[] = ['site' => $site, 'at' => $at];
+            }
         }
 
-        // Reserve one request per site, then spend any spare capacity on backlog.
-        $plan = [];
-        foreach ($sites as $index => $site) {
-            $plan[] = [
-                'site' => $site,
-                'at' => $minuteStart + self::offset($project, $site) % 60,
-                'limit' => ! $retry && $index < self::REGULAR_LIMIT - count($sites) ? 2 : 1,
-            ];
+        // Rotate before sorting by time so early seconds cannot monopolize a crowded slot.
+        if (count($plan) * 2 > self::REQUEST_LIMIT) {
+            $start = intdiv($minuteStart, 900) % count($plan);
+            $plan = array_slice([...$plan, ...$plan], $start, min(12, count($plan)));
+        }
+        foreach (array_keys($plan) as $index) {
+            $plan[$index]['limit'] = $index < self::REQUEST_LIMIT - count($plan) ? 2 : 1;
         }
         usort($plan, static fn ($a, $b) => $a['at'] <=> $b['at']);
 
@@ -86,8 +90,5 @@ final class DeliverySchedule
                 ->cron($minutes.' * * * *')->timezone('UTC')
                 ->onOneServer()->withoutOverlapping(15)->runInBackground()->onFailure($warn);
         }
-
-        $schedule->command('insights:dispatch retry')->everyMinute()->timezone('UTC')
-            ->onOneServer()->withoutOverlapping(5)->runInBackground()->onFailure($warn);
     }
 }

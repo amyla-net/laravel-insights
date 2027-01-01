@@ -74,7 +74,7 @@ final class Doctor extends Command
             config('insights.schedule') !== true => 'off',
             ! app()->isProduction() => 'production only',
             ! Insights::enabled() || config('insights.send_enabled') !== true => 'daily cleanup only',
-            default => 'per site every 15 minutes in the background, retries every minute',
+            default => 'per site every 15 minutes in the background',
         });
         $this->line('Check php artisan schedule:list and verify TrackPageview on public routes.');
         if (! $this->option('connect')) {
