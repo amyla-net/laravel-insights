@@ -22,19 +22,6 @@ jobs:
             testbench: '^10.0'
           - laravel: '13'
             testbench: '^11.0'
-    services:
-      postgres:
-        image: postgres:18-alpine
-        env:
-          POSTGRES_PASSWORD: local_ci_only
-          POSTGRES_DB: amyla_insights_ci
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -43,7 +30,7 @@ jobs:
         with:
           php-version: ${{ matrix.php }}
           tools: composer:v2
-          extensions: curl, dom, mbstring, pdo_sqlite, pdo_pgsql, pcntl, xml
+          extensions: curl, dom, mbstring, pdo_sqlite, pdo_mysql, pdo_pgsql, pcntl, redis, xml
           coverage: none
       - run: composer validate --strict
       - name: Check distribution contents
@@ -52,7 +39,5 @@ jobs:
       - run: composer audit
       - run: composer lint
       - run: composer test
-      - name: Concurrent PostgreSQL writers
-        env:
-          AMYLA_TEST_PG_PASSWORD: local_ci_only
-        run: composer test:postgres
+      - name: Test Redis delivery and concurrent MySQL and PostgreSQL writers
+        run: composer test:integration

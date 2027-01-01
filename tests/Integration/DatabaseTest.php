@@ -15,9 +15,8 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use PHPUnit\Framework\Attributes\DataProvider;
-use Tests\TestCase;
 
-final class PostgresTest extends TestCase
+final class DatabaseTest extends IntegrationTestCase
 {
     public static function protocols(): iterable
     {
@@ -28,33 +27,22 @@ final class PostgresTest extends TestCase
 
     private function connect(int $version): void
     {
-        $password = getenv('AMYLA_TEST_PG_PASSWORD');
-        $this->assertTrue(is_string($password) && $password !== '', 'Use a disposable local PostgreSQL service.');
+        $this->connectDatabase();
         config([
-            'database.default' => 'lab',
-            'database.connections.lab' => [
-                'driver' => 'pgsql',
-                'host' => '127.0.0.1',
-                'port' => (int) (getenv('AMYLA_TEST_PG_PORT') ?: 5432),
-                'database' => 'amyla_insights_ci',
-                'username' => 'postgres',
-                'password' => $password,
-                'prefix' => 'lab_'.bin2hex(random_bytes(4)).'_',
-                'prefix_indexes' => true,
-            ],
+            'database.connections.competitor' => config('database.connections.lab'),
             'insights.enabled' => true,
             'insights.schema_version' => $version,
             'insights.legacy_project' => 'example-site',
         ]);
-        config(['database.connections.competitor' => config('database.connections.lab')]);
     }
 
     /** Insert a deterministic interleaving between candidate selection and the lease write. */
     private function competeOnce(callable $otherWorker): void
     {
         $ran = false;
-        DB::connection('lab')->beforeExecuting(function ($sql) use ($otherWorker, &$ran): void {
-            if ($ran || ! str_starts_with($sql, 'update ') || ! str_contains($sql, '"lease"')) {
+        $lease = DB::connection('lab')->getQueryGrammar()->wrap('lease');
+        DB::connection('lab')->beforeExecuting(function ($sql) use ($otherWorker, &$ran, $lease): void {
+            if ($ran || ! str_starts_with($sql, 'update ') || ! str_contains($sql, $lease)) {
                 return;
             }
             $ran = true;
@@ -65,6 +53,29 @@ final class PostgresTest extends TestCase
                 DB::setDefaultConnection('lab');
             }
         });
+    }
+
+    public function test_project_scope_upgrade_and_rollback_preserve_the_original_day(): void
+    {
+        $this->connect(2);
+        $table = 'amyla_insights_days';
+        $create = require __DIR__.'/../../database/migrations/2026_12_26_000001_create_amyla_insights_days_table.php';
+        $scope = require __DIR__.'/../../database/migrations/2026_12_26_000002_scope_amyla_insights_days_by_project.php';
+        $create->up();
+        try {
+            DB::table($table)->insert([
+                'environment' => 'local', 'site' => 'example.org', 'day' => '2026-03-01',
+                'totals' => '{"views":3}', 'revision' => 3, 'acknowledged' => 1,
+                'failures' => 2, 'available_at' => 12345,
+            ]);
+            $before = (array) DB::table($table)->sole();
+            $scope->up();
+            $this->assertSame($before + ['project' => 'example-site'], (array) DB::table($table)->sole());
+            $scope->down();
+            $this->assertSame($before, (array) DB::table($table)->sole());
+        } finally {
+            $create->down();
+        }
     }
 
     public function test_a_competing_group_claim_cannot_undo_an_acknowledgement_or_a_backoff(): void

@@ -1,0 +1,52 @@
+# Only the host test process connects to these services. Reuse Docker's bridge
+# so each run works even when other projects occupy all automatic subnets.
+services:
+  redis:
+    image: redis:7.4-alpine
+    network_mode: bridge
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--requirepass", "${AMYLA_TEST_PASSWORD:?Use composer test:integration}"]
+    environment:
+      REDISCLI_AUTH: ${AMYLA_TEST_PASSWORD}
+    ports:
+      - "127.0.0.1::6379"
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4
+    network_mode: bridge
+    environment:
+      MYSQL_DATABASE: amyla_insights_ci
+      MYSQL_USER: insights
+      MYSQL_PASSWORD: ${AMYLA_TEST_PASSWORD:?Use composer test:integration}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    ports:
+      - "127.0.0.1::3306"
+    tmpfs:
+      - /var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_PASSWORD mysql -h 127.0.0.1 -u insights amyla_insights_ci -e 'SELECT 1'"]
+      interval: 2s
+      timeout: 5s
+      retries: 45
+
+  postgres:
+    image: postgres:18-alpine
+    network_mode: bridge
+    environment:
+      POSTGRES_DB: amyla_insights_ci
+      POSTGRES_PASSWORD: ${AMYLA_TEST_PASSWORD:?Use composer test:integration}
+    ports:
+      - "127.0.0.1::5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "amyla_insights_ci"]
+      interval: 1s
+      timeout: 3s
+      retries: 45

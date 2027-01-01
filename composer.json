@@ -22,7 +22,8 @@
     "require-dev": {
         "laravel/pint": "^1.25",
         "orchestra/testbench": "^10.0 || ^11.0",
-        "phpunit/phpunit": "^12.5 || ^13.0"
+        "phpunit/phpunit": "^12.5 || ^13.0",
+        "predis/predis": "^3.0"
     },
     "archive": {
         "exclude": [
@@ -59,7 +60,11 @@
     },
     "scripts": {
         "test": "phpunit",
-        "test:postgres": "phpunit tests/Integration/PostgresTest.php",
+        "test:redis": "bash tests/integration.sh redis",
+        "test:mysql": "bash tests/integration.sh mysql",
+        "test:postgres": "bash tests/integration.sh postgres",
+        "test:integration": "bash tests/integration.sh all",
+        "test:all": ["@test", "@test:integration"],
         "test:lab": "phpunit tests/Integration/RustLabTest.php",
         "lint": "pint --test"
     },
