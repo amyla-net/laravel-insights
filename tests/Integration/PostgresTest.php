@@ -123,8 +123,8 @@ final class PostgresTest extends TestCase
             $remaining = json_decode(DB::table(EventOutbox::TABLE)->value('payload'), true, flags: JSON_THROW_ON_ERROR);
             $this->assertSame('second', $remaining['name']);
         } finally {
-            DB::table(EventOutbox::TABLE)->delete();
-            $events->down();
+            // Drop only the randomly prefixed fixture on the disposable connection.
+            DB::connection('lab')->getSchemaBuilder()->drop(EventOutbox::TABLE);
         }
     }
 
