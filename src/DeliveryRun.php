@@ -10,15 +10,31 @@ use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Str;
 use Throwable;
 
-/** @internal Per-site observations. Cache loss must never affect event settlement. */
+/**
+ * @internal Per-site observations. Cache loss must never affect event settlement.
+ *
+ * @phpstan-type PreviousRun array{requests: int, acknowledged_events: int, failed_requests: int, duration_ms: int}
+ * @phpstan-type Metadata array{
+ *     package_version: string, run_id: string, sent_at: string, batch_number: int,
+ *     pending_before: int, retry_pending: int, oldest_pending_age_seconds: int,
+ *     heartbeat: bool, scheduled_at?: string, previous_run?: PreviousRun
+ * }
+ */
 final class DeliveryRun
 {
     private const QUIET_SECONDS = 6 * 3600;
 
+    /**
+     * @var array<string, array{
+     *     id: string, start: int, previous: PreviousRun|null,
+     *     requests: int, acknowledged_events: int, failed_requests: int
+     * }>
+     */
     private array $runs = [];
 
     public private(set) bool $continueAfterRejection = false;
 
+    /** @param  array<string, int>  $schedule  Target timestamps by site. */
     public function __construct(private readonly array $schedule = []) {}
 
     private static function key(string $site): string
@@ -75,6 +91,7 @@ final class DeliveryRun
         return preg_match('/\Av?(\d{1,5}\.\d{1,5}\.\d{1,5})\z/', $version ?? '', $matches) ? $matches[1] : 'dev';
     }
 
+    /** @return Metadata */
     public function meta(string $site, int $pending, int $retries, int $age, bool $heartbeat = false): array
     {
         if (! isset($this->runs[$site])) {

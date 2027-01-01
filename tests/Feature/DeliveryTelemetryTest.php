@@ -32,6 +32,7 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
         $this->travelTo('2027-01-01 10:01:00 UTC');
     }
 
+    /** @return list<string> Event IDs in insertion order. */
     private function append(int $count, string $site = 'example.org'): array
     {
         $at = now('UTC')->toImmutable();

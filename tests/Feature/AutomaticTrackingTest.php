@@ -20,6 +20,7 @@ use RuntimeException;
 use Tests\DatabaseTestCase;
 use Tests\Fixtures\CountryDatabase;
 
+/** @phpstan-import-type Payload from DailyReports */
 final class AutomaticTrackingTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -51,6 +52,7 @@ final class AutomaticTrackingTest extends DatabaseTestCase
         })->middleware(TrackPageview::class);
     }
 
+    /** @return Payload|array{} */
     private function payload(): array
     {
         return iterator_to_array(app(DailyReports::class)->claim(1))[0]['payload'];

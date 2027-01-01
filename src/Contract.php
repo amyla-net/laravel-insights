@@ -131,6 +131,7 @@ final class Contract
         return $code === 'other' || preg_match('/\A[A-Z]{2}\z/', $code) === 1;
     }
 
+    /** @param  list<string>  $allowed */
     private static function accepts(int $version, string $dimension, string $key, array $allowed): bool
     {
         if ($version === 1) {

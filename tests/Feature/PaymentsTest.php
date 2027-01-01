@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Tests\DatabaseTestCase;
 
+/** @phpstan-import-type Event from TrackingEvent */
 final class PaymentsTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -29,6 +30,7 @@ final class PaymentsTest extends DatabaseTestCase
         ]);
     }
 
+    /** @return list<Event> */
     private function events(): array
     {
         return DB::table(EventOutbox::TABLE)->orderBy('id')->pluck('payload')

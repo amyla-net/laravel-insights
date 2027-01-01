@@ -23,6 +23,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\DatabaseTestCase;
 
+/**
+ * @phpstan-import-type Event from TrackingEvent
+ *
+ * @phpstan-type Headers array<string, string|list<string>>
+ */
 final class IndividualEventsTest extends DatabaseTestCase
 {
     protected function setUp(): void
@@ -39,6 +44,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Route::get('/article/{slug}', fn () => 'OK')->middleware(TrackPageview::class);
     }
 
+    /** @return list<Event> */
     private function events(): array
     {
         return DB::table(EventOutbox::TABLE)->orderBy('id')->pluck('payload')
@@ -111,6 +117,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertArrayNotHasKey('campaign', $this->events()[0]);
     }
 
+    /** @return iterable<string, array{string, Headers, string|null}> */
     public static function visitorAddresses(): iterable
     {
         $proxy = '10.1.1.1';
@@ -139,6 +146,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         yield 'invalid peer' => ['invalid', [], null];
     }
 
+    /** @param  Headers  $headers */
     #[DataProvider('visitorAddresses')]
     public function test_proxy_metadata_only_affects_the_visitor_key(string $peer, array $headers, ?string $client): void
     {
@@ -244,6 +252,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 
+    /** @param  list<string>  $pending */
     #[TestWith([2, ['busy']])]
     #[TestWith([3, []])]
     public function test_group_limits_count_claimed_batches_and_give_other_sites_a_turn_before_backlog(int $limit, array $pending): void

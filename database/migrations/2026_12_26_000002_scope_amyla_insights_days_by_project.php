@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Schema;
 
 return new class extends Migration
 {
+    /** @param  Closure(): void  $change */
     private function changeSchema(Closure $change): void
     {
         // ALTER TABLE implicitly commits on MySQL, leaving nothing for Laravel to commit.

@@ -265,6 +265,7 @@ final class RequestClassifier
         return null;
     }
 
+    /** @param  list<mixed>  $networks  Unvalidated configuration entries. */
     private function trustedPeer(string $peer, array $networks): bool
     {
         foreach ($networks as $network) {

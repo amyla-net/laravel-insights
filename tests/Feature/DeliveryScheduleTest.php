@@ -8,6 +8,7 @@ use Amyla\Insights\Contract;
 use Amyla\Insights\DailyReports;
 use Amyla\Insights\DeliverySchedule;
 use Amyla\Insights\Insights;
+use Illuminate\Console\Scheduling\Event;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\DB;
@@ -32,6 +33,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         Sleep::fake(syncWithCarbon: true);
     }
 
+    /** @return array<int, Event> */
     private function schedule(): array
     {
         $schedule = new Schedule;
@@ -40,6 +42,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         return $schedule->events();
     }
 
+    /** @return list<string> */
     private function managedCommands(bool $enabled): array
     {
         $this->app['env'] = 'production';
@@ -86,6 +89,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $log->shouldHaveReceived('warning')->once()->with('Amyla Insights delivery deferred or blocked. Check insights:status.');
     }
 
+    /** @return list<string> */
     private function sites(int $count): array
     {
         return array_map(fn ($n) => sprintf('site-%02d.example.org', $n), range(1, $count));

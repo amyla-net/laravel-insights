@@ -16,6 +16,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 
 final class RedisTest extends IntegrationTestCase
 {
+    /** @return iterable<string, array{string}> */
     public static function clients(): iterable
     {
         yield 'Predis' => ['predis'];

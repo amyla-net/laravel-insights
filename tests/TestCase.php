@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Date;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Tests\Fixtures\CountryDatabase;
 
+/** @phpstan-import-type Payload from \Amyla\Insights\DailyReports */
 abstract class TestCase extends Orchestra
 {
     protected function getPackageProviders($app): array
@@ -54,6 +55,7 @@ abstract class TestCase extends Orchestra
         config(['insights.country_database' => $path]);
     }
 
+    /** @return Payload */
     protected function sample(): array
     {
         $data = json_decode(file_get_contents(__DIR__.'/Fixtures/daily.json'), true, flags: JSON_THROW_ON_ERROR);
