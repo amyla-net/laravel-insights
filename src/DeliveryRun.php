@@ -39,6 +39,11 @@ final class DeliveryRun
                 $due = Cache::get($key);
             }
 
+            // Redis can return an integer timestamp as a decimal string.
+            if (is_string($due) && ctype_digit($due)) {
+                return (int) $due;
+            }
+
             return is_int($due) ? $due : PHP_INT_MAX;
         } catch (Throwable) {
             return PHP_INT_MAX;

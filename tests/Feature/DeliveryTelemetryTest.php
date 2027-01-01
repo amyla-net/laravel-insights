@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Tests\Feature;
 
 use Amyla\Insights\DeliveryBudget;
+use Amyla\Insights\DeliveryRun;
 use Amyla\Insights\EventOutbox;
 use Amyla\Insights\TrackingEvent;
 use Amyla\Insights\Transport;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Sleep;
@@ -37,6 +39,17 @@ final class DeliveryTelemetryTest extends DatabaseTestCase
         app(EventOutbox::class)->append($site, $events);
 
         return array_column($events, 'id');
+    }
+
+    #[TestWith(['1798819308', 1798819308])]
+    #[TestWith(['1e3', PHP_INT_MAX])]
+    #[TestWith(['invalid', PHP_INT_MAX])]
+    #[TestWith([false, PHP_INT_MAX])]
+    public function test_heartbeat_accepts_decimal_timestamps_from_redis_and_ignores_invalid_values(mixed $cached, int $expected): void
+    {
+        Cache::expects('get')->andReturn($cached);
+
+        $this->assertSame($expected, DeliveryRun::heartbeatAt('example.org', now()->timestamp));
     }
 
     public function test_heartbeat_waits_six_hours_and_obeys_the_site_slot_even_with_http_latency(): void
