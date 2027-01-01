@@ -8,6 +8,13 @@
 - Amyla applications require `amyla/laravel-insights:dev-main` and commit their lockfiles. Review each new commit range and lockfile diff in an application PR. Test the upgrade and deploy with `composer install`.
 - Approve each application rollout, collection and delivery separately. Keep Pirsch active through the comparison.
 
+### Changes that need a matching receiver
+
+Test both commits together before updating an application. Deploy and verify the compatible receiver first. Once the sender changes are on `main`, update the application's lockfile. No package release is required. Keep the receiver compatible until pending revisions have drained, including during rollback.
+
+- [Per-site delivery (#7)](https://github.com/amyla-net/laravel-insights/pull/7) builds on #5 and #6. Check throttling, `Retry-After` and recovery with the receiver, including delayed jobs if enabled.
+- [Payments and refunds (#8)](https://github.com/amyla-net/laravel-insights/pull/8) starts from v2. Test duplicate deliveries, partial refunds and days with zero amounts. When combining the branches, verify v2 and v3 validation, pending and closed days, and concurrent updates to the same daily report.
+
 ## When to reconsider a release
 
 Record the projects, dates, tested commits and results internally. All of the following must hold before proposing another version.
