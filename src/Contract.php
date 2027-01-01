@@ -15,7 +15,7 @@ final class Contract
     {
         $config = config('insights', []);
         if (array_key_exists('schema_version', $config)) {
-            return in_array($config['schema_version'], [1, 2], true) ? $config['schema_version'] : 0;
+            return in_array($config['schema_version'], [1, 2, 4], true) ? $config['schema_version'] : 0;
         }
 
         foreach (['pages', 'routes', 'hosts', 'contact_routes', 'referrers', 'countries'] as $key) {
@@ -60,7 +60,7 @@ final class Contract
     /** @return list<string> */
     public static function sites(): array
     {
-        if (self::version() === 2 && config('insights.sites') === null) {
+        if (self::version() >= 2 && config('insights.sites') === null) {
             $url = config('app.url');
             $host = is_string($url) ? parse_url($url, PHP_URL_HOST) : null;
             $site = is_string($host) ? preg_replace('/^www\./', '', strtolower($host)) : '';
@@ -171,7 +171,7 @@ final class Contract
         if ($version === 2) {
             $dimensions['events'] = [];
         }
-        if ($version === 0 || count($data) !== 11
+        if (! in_array($version, [1, 2], true) || count($data) !== 11
             || ($data['schema_version'] ?? null) !== $version
             || ! is_int($data['revision'] ?? null) || $data['revision'] < 1
             || ! in_array($data['site'] ?? null, self::sites(), true)

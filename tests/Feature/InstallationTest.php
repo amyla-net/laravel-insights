@@ -34,6 +34,20 @@ final class InstallationTest extends TestCase
         parent::tearDown();
     }
 
+    public function test_event_outbox_requires_one_extra_migration_and_is_idempotent(): void
+    {
+        config(['insights.project' => 'example-shop', 'app.url' => 'https://shop.example.org', 'insights.schema_version' => 4]);
+        $this->artisan('insights:install --events')->assertSuccessful();
+        $this->artisan('insights:install --events')->assertSuccessful();
+        $files = glob($this->directory.'/migrations/*.php');
+        $this->assertCount(3, $files);
+        foreach ($files as $file) {
+            (require $file)->up();
+        }
+        $this->artisan('insights:doctor')->assertSuccessful();
+        $this->assertFalse(Insights::enabled());
+    }
+
     public function test_interactive_install_publishes_once_without_enabling_or_migrating(): void
     {
         Http::fake();

@@ -184,3 +184,25 @@ A receiver must atomically accept a higher revision, acknowledge an identical re
 - For `composer test:postgres`, use a disposable PostgreSQL database named `amyla_insights_ci` on loopback with user `postgres`, `AMYLA_TEST_PG_PASSWORD`, optional `AMYLA_TEST_PG_PORT`, PDO PostgreSQL and PCNTL. The test uses an isolated table prefix.
 - For `composer test:lab`, run an empty compatible v1 and v2 receiver with the v2 connection check on loopback port 8001 or specify `AMYLA_TEST_LAB_PORT`. Set `AMYLA_TEST_LAB_TOKEN` and optionally `AMYLA_TEST_LAB_PROJECT`, `AMYLA_TEST_LAB_SITE` and `AMYLA_TEST_LAB_SECOND_SITE`. Defaults are `example-site`, `example.org` and `example.com`. It must accept the sample categories in the test fixture. This test writes synthetic reports.
 - The production client is isolated from global HTTP middleware and events. In tests call `Http::preventStrayRequests()` before resolving the client and fake the bound `LiveHttp` instance separately.
+
+## Individual events
+
+The unreleased v4 pilot stores each eligible observation in a separate database row. The preceding daily reporting instructions apply to v1 and v2. A batch groups requests for transport only. The package computes no v4 session, visitor, campaign, conversion or daily totals and has no minimum group size.
+
+1. For an internal test, pin the reviewed commit of `dev-main` in the application's Composer lockfile. Use an isolated test database and a matching loopback receiver. Keep both switches off while preparing. Drain any legacy outbox before changing protocols. Switch at a UTC day boundary to keep reports comparable.
+2. Run `php artisan insights:install --config --events --project=example-shop` and review the migrations before migrating. Set the integer `schema_version` to `4` in `config/insights.php`. Publishing the additional migration alone leaves the protocol unchanged. Preserve existing project and site bindings. Clear stale configuration and restart workers.
+3. Attach TrackPageview to selected public routes. Check `insights:doctor --connect` for each site before enabling capture in the test. The v4 probe sends only the site. Check pending event counts with `insights:status` before enabling delivery. The optional scheduler and `insights:send` use the event outbox in this mode. Drain it before reverting to a daily protocol. The rollback migration refuses to delete a populated event table.
+
+### Capture and data handling
+
+Each event gets a random UUIDv4 and UTC time with microseconds. Page time is taken at middleware entry. Each valid call to `Insights::event()` on a tracked request represents a confirmed action, even when two names match or the response later fails. Use `Insights::recordEvent()` in an idempotent worker transaction for business events. A fresh call creates a new ID. HTTP collection happens at termination, so an interrupted request or unavailable database can still prevent the first write. Monitor the generic persistence warning.
+
+Routes, site scope, DNT, GPC, previews and explicit exclusions still apply. An optional trusted server attribute configured in `exclude_attribute` can veto capture. A suspected crawler is marked with an automated flag. An unsupported route template retains the view under the fallback page /unclassified-route. No resolved request path is sent.
+
+The daily visitor key is a keyed digest scoped to the environment, project, site, UTC day, browser class, device and public client address. A missing key or ambiguous proxy chain leaves the key null and preserves the observation. Shared addresses can group people and changing networks can split one person. Treat these pseudonyms and timestamps as sensitive. No raw address or user agent is stored. The five standard UTM fields accept single public campaign codes of 1–64 ASCII letters, digits, dots, underscores or hyphens starting with an alphanumeric character. Avoid identity-bearing codes. Other query values are excluded. Review notices, consent, access controls and storage before any live use.
+
+### Delivery and recovery
+
+POST up to 100 events per site to `/api/v4/apps/{project}/analytics/events` with `schema_version`, `site` and `events`. The check endpoint uses the same prefix and ends in /check. A successful JSON response contains only an `acknowledged` list of submitted IDs. The receiver must commit before replying and treat identical retries as idempotent. Unknown IDs, conflicts and malformed replies leave the batch pending. Partial acknowledgements remove only the listed events. Repeated failures are retried individually. A lost lease cannot remove another worker's rows.
+
+Daily cleanup never deletes pending v4 rows. Monitor backlog age, failures and free space. A receiver can reject events outside its retention window. Investigate these with the receiver operator before any manual cleanup. Keep the application database protected and backed up. Run the separate Laravel-to-Rust test with a disposable event lab and the existing lab environment variables using `vendor/bin/phpunit tests/Integration/EventLabTest.php`.

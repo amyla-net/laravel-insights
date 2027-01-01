@@ -8,25 +8,35 @@ use Illuminate\Support\Facades\Date;
 
 final class Insights
 {
-    /** Count a confirmed action once per name on this HTTP request. */
+    /** Record a confirmed action. Legacy reports count each name once per request. */
     public static function event(string $name): void
     {
-        if (! self::enabled() || Contract::version() !== 2 || ! Contract::event($name)) {
+        if (! self::enabled() || Contract::version() < 2 || ! Contract::event($name)) {
             return;
         }
 
         $attributes = request()->attributes;
         $events = $attributes->get(self::class.'.events', []);
-        $events[$name] = true;
+        if (Contract::version() === 4) {
+            $events[] = ['name' => $name, 'at' => Date::now('UTC')->toDateTimeImmutable()];
+        } else {
+            $events[$name] = true;
+        }
         $attributes->set(self::class.'.events', $events);
     }
 
     /** For a worker processing a confirmed business action, inside its idempotent transaction. */
     public static function recordEvent(string $name, string $site): void
     {
-        if (! self::enabled() || Contract::version() !== 2 || ! Contract::event($name)
+        if (! self::enabled() || Contract::version() < 2 || ! Contract::event($name)
             || ! app()->runningInConsole() || request()->route() !== null
             || ! in_array($site, Contract::sites(), true)) {
+            return;
+        }
+
+        if (Contract::version() === 4) {
+            app(EventOutbox::class)->append($site, [TrackingEvent::action($name, Date::now('UTC')->toDateTimeImmutable())]);
+
             return;
         }
 
@@ -41,7 +51,7 @@ final class Insights
         if (! self::enabled()) {
             return;
         }
-        if (Contract::version() === 2) {
+        if (Contract::version() >= 2) {
             self::event('contact.submitted');
 
             return;

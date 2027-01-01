@@ -149,7 +149,7 @@ final class DatabaseDailyReports implements DailyReports
      */
     public function claim(int $limit, bool $completed = false, ?array $sites = null): iterable
     {
-        if (! Insights::enabled()) {
+        if (! Insights::enabled() || Contract::version() === 4) {
             return;
         }
 
@@ -248,6 +248,8 @@ final class DatabaseDailyReports implements DailyReports
 
     public function prune(): int
     {
-        return $this->rows()->where('day', '<', Contract::earliest())->delete();
+        return $this->rows()->where('day', '<', Contract::earliest())
+            ->when(Contract::version() === 4, fn ($query) => $query->whereColumn('revision', 'acknowledged'))
+            ->delete();
     }
 }

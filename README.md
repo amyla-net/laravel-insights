@@ -22,6 +22,10 @@ Use the project slug from the dashboard or omit `--project` to enter it interact
 
 Set `AMYLA_INSIGHTS_PROJECT`, verify the canonical site and refresh cached configuration. Run `php artisan insights:doctor` for local checks. With a configured receiver and credential, explicitly run `php artisan insights:doctor --connect` to verify access before turning on collection. Select a domain with `--site=example.com` for multi-site projects. [Connection checks](docs/operations.md#connection-checks) send no metrics.
 
+## Individual events under development
+
+The [v4 pilot](docs/operations.md#individual-events) records each eligible pageview and confirmed event separately, including a single visit. It needs an additional migration and a matching receiver. It also introduces a daily visitor pseudonym and optional campaign metadata. Review the data policy before testing. The defaults and daily reporting instructions below continue to apply to existing installations.
+
 ## Collection and delivery
 
 | `AMYLA_INSIGHTS_ENABLED` | `AMYLA_INSIGHTS_SEND_ENABLED` | Behaviour |

@@ -19,6 +19,10 @@ return [
     'live_origin' => 'https://insights.amyla.net',
     'project' => env('AMYLA_INSIGHTS_PROJECT'),
 
+    // Publish and migrate the event outbox before opting into individual events.
+    // 'schema_version' => 4,
+    'exclude_attribute' => null,
+
     // Canonical domains also accept www. By default use the host from APP_URL.
     'sites' => null,
     'except' => [

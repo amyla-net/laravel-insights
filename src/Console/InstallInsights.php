@@ -13,7 +13,8 @@ final class InstallInsights extends Command
 {
     protected $signature = 'insights:install
                             {--project= : Project slug from the dashboard}
-                            {--config : Publish the optional configuration file}';
+                            {--config : Publish the optional configuration file}
+                            {--events : Also publish the optional v4 events migration}';
 
     protected $description = 'Prepare the Insights migrations and show setup steps without enabling tracking';
 
@@ -33,13 +34,16 @@ final class InstallInsights extends Command
 
             return self::FAILURE;
         }
-        if (Contract::version() !== 2 || config()->has('insights.live_enabled')) {
+        if (Contract::version() < 2 || config()->has('insights.live_enabled')) {
             $this->error('Review the upgrade steps in docs/operations.md before installing over a legacy configuration.');
 
             return self::FAILURE;
         }
 
         if (! $this->prepareMigrations()) {
+            return self::FAILURE;
+        }
+        if (($this->option('events') || Contract::version() === 4) && ! $this->prepareEvents()) {
             return self::FAILURE;
         }
         if ($this->option('config') && $this->call('vendor:publish', ['--tag' => ['amyla-insights-config']]) !== self::SUCCESS) {
@@ -56,6 +60,27 @@ final class InstallInsights extends Command
         $this->comment('No environment settings changed. No reports sent.');
 
         return self::SUCCESS;
+    }
+
+    private function prepareEvents(): bool
+    {
+        $files = glob(database_path('migrations/*_create_amyla_insights_events_table.php'));
+        if ($files && count($files) === 1) {
+            return true;
+        }
+
+        try {
+            if ($files === [] && ! Schema::hasTable('amyla_insights_events')) {
+                return $this->call('vendor:publish', ['--tag' => ['amyla-insights-events']]) === self::SUCCESS;
+            }
+        } catch (Throwable) {
+            $this->error('Check the database connection before publishing migrations.');
+
+            return false;
+        }
+        $this->error('Review existing events tables and migrations before enabling v4.');
+
+        return false;
     }
 
     private function prepareMigrations(): bool
