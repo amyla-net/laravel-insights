@@ -22,15 +22,13 @@ return new class extends Migration
             $table->uuid('lease')->nullable();
             $table->unsignedBigInteger('available_at')->default(0);
             $table->unsignedInteger('failures')->default(0);
-            $table->index(['environment', 'project', 'site', 'available_at', 'id'], 'insights_events_due');
+            $table->index(['environment', 'project', 'site', 'available_at', 'id'], DB::getTablePrefix().'insights_events_due');
         });
     }
 
     public function down(): void
     {
-        if (DB::table('amyla_insights_events')->exists()) {
-            throw new LogicException('Drain the Insights event outbox before rolling back.');
-        }
-        Schema::drop('amyla_insights_events');
+        // Even a writer-side emptiness check can race a new event. Keep the migration recorded.
+        throw new LogicException('Automatic rollback of amyla_insights_events is disabled. Leave the table in place when reverting the application.');
     }
 };

@@ -187,6 +187,7 @@ final class PostgresTest extends TestCase
             }
             $this->assertSame([true, true, true, true], $results);
             if ($version === 4) {
+                $this->assertTrue(DB::connection('lab')->getSchemaBuilder()->hasIndex(EventOutbox::TABLE, DB::getTablePrefix().'insights_events_due'));
                 $this->assertDatabaseCount(EventOutbox::TABLE, 40);
                 $this->assertSame(40, DB::table(EventOutbox::TABLE)->distinct()->count('event_id'));
 
@@ -214,8 +215,8 @@ final class PostgresTest extends TestCase
                 'site' => 'example.org', 'day' => $day, 'revision' => 41, 'lease' => $claims[0]['lease'],
             ]);
         } finally {
-            DB::table(EventOutbox::TABLE)->delete();
-            $events->down();
+            // Drop only the randomly prefixed fixture on the disposable connection.
+            DB::connection('lab')->getSchemaBuilder()->drop(EventOutbox::TABLE);
             $scope->down();
             $migration->down();
         }
