@@ -60,15 +60,15 @@ final class RedisTest extends IntegrationTestCase
         Sleep::fake(syncWithCarbon: true);
 
         $this->travelTo('2027-01-01 10:01:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->travelTo('2027-01-01 15:46:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Sleep::assertNeverSlept();
         Http::assertNothingSent();
 
         $this->travelTo('2027-01-01 16:01:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertSentCount(1);
         $request = Http::recorded()[0][0];
         $this->assertSame('example.org', $request['site']);

@@ -32,12 +32,12 @@ final class CommandsTest extends DatabaseTestCase
         app(DailyReports::class)->record('example.org', $day);
         Http::assertNothingSent();
 
-        $this->artisan('insights:send')->expectsOutput("example.org $day retry")->assertFailed();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutput("example.org $day retry")->assertFailed();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
         $this->travel(61)->seconds();
-        $this->artisan('insights:send')->expectsOutput("example.org $day duplicate")->assertSuccessful();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutput("example.org $day duplicate")->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertSame(Http::recorded()[0][0]->body(), Http::recorded()[1][0]->body());
         $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 1, 'failures' => 0, 'lease' => null]);
@@ -50,14 +50,14 @@ final class CommandsTest extends DatabaseTestCase
         Http::fakeSequence()->push('', 429, ['Retry-After' => '1800'])->push(['status' => 'accepted']);
         $reports = app(DailyReports::class);
         $reports->record('example.org', '2026-12-26');
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $reports->record('example.org', '2026-12-26');
 
         $this->travel(1799)->seconds();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
         $this->travel(31)->seconds();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['acknowledged' => 2, 'failures' => 0, 'lease' => null]);
     }
@@ -78,14 +78,14 @@ final class CommandsTest extends DatabaseTestCase
             return Http::response(['status' => 'accepted']);
         });
 
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-28', 'acknowledged' => 1]);
         $this->assertDatabaseHas('amyla_insights_days', [
             'day' => '2026-12-29', 'acknowledged' => 0, 'lease' => null, 'available_at' => 0, 'failures' => 0,
         ]);
         $this->travel(60)->seconds();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertSame([], $reports->pending());
     }
@@ -97,15 +97,15 @@ final class CommandsTest extends DatabaseTestCase
         $yesterday = now('UTC')->subDay()->toDateString();
         $today = now('UTC')->toDateString();
         Http::fakeSequence()->push(['status' => 'conflict'], 409)->push(['status' => 'accepted']);
-        $this->artisan("insights:review zero example.org $today")->assertFailed();
-        $this->artisan("insights:review zero example.org $yesterday")->assertSuccessful();
-        $this->artisan("insights:review zero example.org $yesterday")->assertFailed();
-        $this->artisan('insights:send')->assertFailed();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand("insights:review zero example.org $today")->assertFailed();
+        $this->pendingCommand("insights:review zero example.org $yesterday")->assertSuccessful();
+        $this->pendingCommand("insights:review zero example.org $yesterday")->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
-        $this->artisan("insights:review retry example.com $yesterday")->assertFailed();
-        $this->artisan("insights:review retry example.org $yesterday")->assertSuccessful();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand("insights:review retry example.com $yesterday")->assertFailed();
+        $this->pendingCommand("insights:review retry example.org $yesterday")->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['revision' => 1, 'acknowledged' => 1]);
     }
@@ -116,18 +116,18 @@ final class CommandsTest extends DatabaseTestCase
         foreach (Contract::sites() as $site) {
             app(DailyReports::class)->record($site, now('UTC')->toDateString());
         }
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         config(['insights.send_enabled' => true, 'insights.token' => null]);
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->setupSender();
         foreach (['0', '-1', '21', 'ten'] as $limit) {
-            $this->artisan("insights:send --limit=$limit")->assertExitCode(2);
+            $this->pendingCommand("insights:send --limit=$limit")->assertExitCode(2);
         }
         Http::assertNothingSent();
         $this->assertSame(0, DB::table('amyla_insights_days')->whereNotNull('lease')->count());
-        $this->artisan('insights:send --limit=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --limit=1')->assertSuccessful();
         Http::assertSentCount(1);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(2);
     }
 
@@ -138,8 +138,8 @@ final class CommandsTest extends DatabaseTestCase
         Http::fakeSequence()->pushStatus(401);
         $day = now('UTC')->toDateString();
         app(DailyReports::class)->record('example.org', $day);
-        $this->artisan('insights:send')->assertFailed();
-        $this->artisan('insights:status')
+        $this->pendingCommand('insights:send')->assertFailed();
+        $this->pendingCommand('insights:status')
             ->expectsOutput('Capture: enabled')
             ->expectsOutput('Delivery configured: yes')
             ->expectsTable(['Site', 'UTC day', 'Revision', 'State'], [['example.org', $day, 1, 'rejected']])
@@ -154,7 +154,7 @@ final class CommandsTest extends DatabaseTestCase
         app(DailyReports::class)->record('example.com', Contract::earliest());
         $this->travel(1)->day();
         config(['insights.enabled' => false]);
-        $this->artisan('insights:prune')->assertSuccessful();
+        $this->pendingCommand('insights:prune')->assertSuccessful();
         $this->assertDatabaseCount('amyla_insights_days', 0);
     }
 }

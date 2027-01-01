@@ -150,15 +150,15 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             Insights::recordEvent('order.completed', $site);
         }
         Http::fake(fn () => Http::response(['status' => 'accepted']));
-        $this->artisan('insights:dispatch 15')->assertExitCode(2);
+        $this->pendingCommand('insights:dispatch 15')->assertExitCode(2);
         Http::assertNothingSent();
         foreach (DeliverySchedule::slots() as $minute => $sites) {
             $this->travelTo(now('UTC')->startOfHour()->addMinutes($minute));
             $before = count(Http::recorded());
-            $this->artisan("insights:dispatch $minute")->assertSuccessful();
+            $this->pendingCommand("insights:dispatch $minute")->assertSuccessful();
             $sent = Http::recorded()->slice($before)->map(fn ($pair) => $pair[0]->data()['site'])->all();
             $this->assertEqualsCanonicalizing($sites, array_values($sent));
-            $this->artisan("insights:dispatch $minute")->assertSuccessful();
+            $this->pendingCommand("insights:dispatch $minute")->assertSuccessful();
         }
         Http::assertSentCount(32);
     }
@@ -172,19 +172,19 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->travelTo('2026-12-29 10:01:00 UTC');
         Insights::recordEvent('order.completed', 'example.org');
         Http::fakeSequence()->push([], 429, ['Retry-After' => (string) $seconds])->push(['status' => 'accepted']);
-        $this->artisan('insights:dispatch 1')->assertFailed();
+        $this->pendingCommand('insights:dispatch 1')->assertFailed();
         $this->assertSame('10:01:48', now('UTC')->format('H:i:s'));
         Insights::recordEvent('order.completed', 'example.com');
         $this->travelTo('2026-12-29 10:02:00 UTC');
-        $this->artisan('insights:dispatch 2')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 2')->assertSuccessful();
         Http::assertSentCount(1);
         $this->travelTo('2026-12-29 10:16:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         if ($seconds > 900) {
             Http::assertSentCount(1);
             Sleep::assertSleptTimes(1);
             $this->travelTo('2026-12-29 10:31:00 UTC');
-            $this->artisan('insights:dispatch 1')->assertSuccessful();
+            $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         }
         $this->assertSame($next, now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
@@ -199,7 +199,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             'queue.default' => 'database']);
         $this->travelTo('2026-12-29 10:05:04.250000 UTC');
         Http::fake(fn () => Http::response(['status' => 'accepted']));
-        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 5')->assertSuccessful();
         Sleep::assertNeverSlept();
         Http::assertNothingSent();
 
@@ -209,9 +209,9 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 0]);
             Insights::recordEvent('order.completed', $site);
         });
-        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 5')->assertSuccessful();
         $this->assertSame('10:05:28.000000', now('UTC')->format('H:i:s.u'));
-        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 5')->assertSuccessful();
         Sleep::assertSleptTimes(1);
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => $request->data()['revision'] === 2);
@@ -233,7 +233,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             return Http::response(['status' => 'accepted']);
         });
 
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertSame([
             'site-02.example.org' => '10:01:06',
             'site-129.example.org' => '10:01:07',
@@ -251,10 +251,10 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             Insights::recordEvent('purchase', $site);
         }
         Http::fake(fn () => Http::response(['status' => 'accepted']));
-        $this->artisan('insights:dispatch 14')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 14')->assertSuccessful();
         $this->assertSame('23:59:59', now('UTC')->format('H:i:s'));
         $this->travel(1)->second();
-        $this->artisan('insights:dispatch 0')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 0')->assertSuccessful();
         $this->assertSame('00:00:00', now('UTC')->format('H:i:s'));
         Sleep::assertSequence([Sleep::sleep(59)]);
         Http::assertSentCount(2);
@@ -267,15 +267,15 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         Http::fakeSequence()->pushStatus(429)->push(['status' => 'accepted']);
         $this->travelTo('2026-12-29 10:05:00 UTC');
         Insights::recordEvent('order.completed', $site);
-        $this->artisan('insights:dispatch 5')->assertFailed();
+        $this->pendingCommand('insights:dispatch 5')->assertFailed();
         $this->assertSame('10:05:28', now('UTC')->format('H:i:s'));
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 0, 'failures' => 1]);
         Http::assertSentCount(1);
         $this->travelTo('2026-12-29 10:06:00 UTC');
-        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 5')->assertSuccessful();
         Http::assertSentCount(1);
         $this->travelTo('2026-12-29 10:20:00 UTC');
-        $this->artisan('insights:dispatch 5')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 5')->assertSuccessful();
         $this->assertSame('10:20:28', now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 1, 'failures' => 0]);
@@ -293,7 +293,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $this->travelTo('2026-12-29 10:01:00 UTC');
         Insights::recordEvent('purchase', 'example.org');
         Sleep::whenFakingSleep(fn () => config([$key => $value]));
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Sleep::assertSleptTimes(1);
         Http::assertNothingSent();
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 0]);
@@ -315,7 +315,7 @@ final class DeliveryScheduleTest extends DatabaseTestCase
                 Insights::recordEvent('order.completed', $site);
             }
             $before = count(Http::recorded());
-            $this->artisan('insights:dispatch 0')->assertSuccessful();
+            $this->pendingCommand('insights:dispatch 0')->assertSuccessful();
             $this->assertLessThanOrEqual(16, count(Http::recorded()) - $before);
             $this->travelTo(now('UTC')->startOfMinute()->addMinutes(15));
         }
@@ -344,18 +344,18 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             return Http::response(['status' => 'accepted']);
         });
 
-        $this->artisan('insights:send --group=3')->assertExitCode(2);
-        $this->artisan('insights:send --group=1 --completed')->assertExitCode(2);
+        $this->pendingCommand('insights:send --group=3')->assertExitCode(2);
+        $this->pendingCommand('insights:send --group=1 --completed')->assertExitCode(2);
         Http::assertNothingSent();
-        $this->artisan('insights:send --limit=20 --group=1')->assertSuccessful();
-        $this->artisan('insights:send --limit=20 --group=2')->assertSuccessful();
+        $this->pendingCommand('insights:send --limit=20 --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --limit=20 --group=2')->assertSuccessful();
         Http::assertSentCount(20);
         $this->assertSame(0, DB::table('amyla_insights_days')->whereNotNull('lease')->count());
         $this->assertDatabaseHas('amyla_insights_days', [
             'site' => 'site-17.example.org', 'day' => $today, 'available_at' => 0, 'failures' => 0, 'acknowledged' => 0,
         ]);
         $this->travel(60)->seconds();
-        $this->artisan('insights:send --limit=20 --group=2')->assertSuccessful();
+        $this->pendingCommand('insights:send --limit=20 --group=2')->assertSuccessful();
         Http::assertSentCount(40);
         $rows = DB::table('amyla_insights_days')->whereColumn('acknowledged', 'revision');
         $this->assertSame(32, (clone $rows)->where('day', $today)->count());
@@ -371,14 +371,14 @@ final class DeliveryScheduleTest extends DatabaseTestCase
             foreach (Contract::sites() as $site) {
                 app(DailyReports::class)->record($site, now('UTC')->toDateString(), null, ['order.completed']);
             }
-            $this->artisan('insights:send --limit=1')->assertSuccessful();
+            $this->pendingCommand('insights:send --limit=1')->assertSuccessful();
             $this->travel(15)->minutes();
         }
         $this->assertSame(['example.com', 'example.org'], Http::recorded()->map(fn ($pair) => $pair[0]->data()['site'])->all());
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         $this->assertSame([], app(DailyReports::class)->pending());
         $this->travel(15)->minutes();
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(3);
     }
 
@@ -391,13 +391,13 @@ final class DeliveryScheduleTest extends DatabaseTestCase
         $record($day);
         Http::fakeSequence()->pushStatus(429)->push(['status' => 'accepted'])
             ->push(['status' => 'duplicate'])->push(['status' => 'accepted']);
-        $this->artisan('insights:send --group=1')->assertFailed();
+        $this->pendingCommand('insights:send --group=1')->assertFailed();
         $this->travel(15)->minutes();
         $record(now('UTC')->toDateString());
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         $record($day);
         $this->travel(15)->minutes();
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(4);
         $sent = Http::recorded();
         $this->assertSame($sent[0][0]->body(), $sent[2][0]->body());

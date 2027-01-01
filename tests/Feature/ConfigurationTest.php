@@ -93,7 +93,7 @@ final class ConfigurationTest extends DatabaseTestCase
         $reports->record('example.org', $day);
         $this->assertDatabaseCount('amyla_insights_days', 2);
         Http::fake(fn () => Http::response(['status' => 'accepted']));
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => $request->url() === 'http://127.0.0.1:8001/api/v1/apps/second-shop-2/analytics/daily'
             && $request->data()['contacts'] === 1 && ! isset($request->data()['project']));

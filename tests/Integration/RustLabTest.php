@@ -64,7 +64,7 @@ final class RustLabTest extends DatabaseTestCase
         $this->post("https://{$site}/contact")->assertOk();
         $this->post("https://{$second}/contact")->assertOk();
         [$firstHost, $lastHost] = [min($site, $second), max($site, $second)];
-        $this->artisan('insights:send')
+        $this->pendingCommand('insights:send')
             ->expectsOutput("{$firstHost} $date accepted")
             ->expectsOutput("{$lastHost} $date accepted")
             ->assertSuccessful();
@@ -76,7 +76,7 @@ final class RustLabTest extends DatabaseTestCase
         $this->assertSame(Delivery::Conflict, $transport->send([...$report, 'contacts' => 2]));
 
         $this->get("https://{$site}/")->assertOk();
-        $this->artisan('insights:send')->expectsOutput("{$site} $date accepted")->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutput("{$site} $date accepted")->assertSuccessful();
         $this->assertSame(Delivery::Conflict, $transport->send($report));
     }
 
@@ -95,7 +95,7 @@ final class RustLabTest extends DatabaseTestCase
             'insights.token' => $token,
             'insights.country_attribute' => 'lab_country',
         ]);
-        $this->artisan('insights:doctor --connect')->assertSuccessful();
+        $this->pendingCommand('insights:doctor --connect')->assertSuccessful();
         $this->assertDatabaseEmpty('amyla_insights_days');
         $this->freezeTime();
         $this->travel(-1)->day();
@@ -111,7 +111,7 @@ final class RustLabTest extends DatabaseTestCase
             'Referer' => 'https://news.example.es/private',
             'User-Agent' => 'Mozilla/5.0 (iPhone) Safari/604.1',
         ])->assertOk();
-        $this->artisan('insights:send')->expectsOutput("{$site} $date accepted")->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutput("{$site} $date accepted")->assertSuccessful();
         $transport = app(Transport::class);
         $row = DB::table('amyla_insights_days')->sole();
         $report = [

@@ -74,15 +74,15 @@ final class ProductionTest extends DatabaseTestCase
     {
         config(['insights.schema_version' => 2, 'insights.enabled' => false, 'insights.send_enabled' => false]);
         $this->http->fake(fn () => Http::response(['site' => 'example.org', 'project' => 'example-site', 'status' => 'connected']));
-        $this->artisan('insights:doctor')->assertSuccessful();
+        $this->pendingCommand('insights:doctor')->assertSuccessful();
         foreach (['insights.origin' => 'https://other.example.org', 'app.debug' => true, 'app.env' => 'staging'] as $key => $value) {
             $original = config($key);
             config([$key => $value]);
-            $this->artisan('insights:doctor --connect --site=example.org')->assertFailed();
+            $this->pendingCommand('insights:doctor --connect --site=example.org')->assertFailed();
             config([$key => $original]);
         }
         $this->http->assertNothingSent();
-        $this->artisan('insights:doctor --connect --site=example.org')
+        $this->pendingCommand('insights:doctor --connect --site=example.org')
             ->doesntExpectOutputToContain($this->token)->assertSuccessful();
         $this->http->assertSentCount(1);
         $this->http->assertSent(fn (Request $request) => $request->url() === self::ORIGIN.'/api/v2/apps/example-site/analytics/check'
@@ -146,7 +146,7 @@ final class ProductionTest extends DatabaseTestCase
         }
         putenv(self::SECRET);
         app(DailyReports::class)->record('example.org', $this->sample()['date']);
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'acknowledged' => 0, 'failures' => 0]);
         $this->http->assertNothingSent();
         Http::assertNothingSent();
@@ -271,7 +271,7 @@ final class ProductionTest extends DatabaseTestCase
         file_put_contents($path, 'OTHER='.$this->token."\n".self::SECRET.'=${OTHER}');
         $this->assertFalse($transport->ready());
         file_put_contents($path, self::SECRET.'="'.$this->token);
-        $this->artisan('insights:send')->doesntExpectOutputToContain($this->token)->assertFailed();
+        $this->pendingCommand('insights:send')->doesntExpectOutputToContain($this->token)->assertFailed();
         $this->http->assertSentCount(1);
     }
 
@@ -282,20 +282,20 @@ final class ProductionTest extends DatabaseTestCase
         $reports = app(DailyReports::class);
         $reports->record('example.org', '2026-12-26');
         $run = 'insights:send --limit=5 --completed';
-        $this->artisan($run)->assertSuccessful();
+        $this->pendingCommand($run)->assertSuccessful();
         $this->http->assertNothingSent();
         $this->travelTo('2026-12-27 00:15:00 UTC');
         $reports->record('example.org', '2026-12-27');
-        $this->artisan($run)->assertFailed();
+        $this->pendingCommand($run)->assertFailed();
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-26', 'failures' => 1]);
         $this->travel(6)->hours();
-        $this->artisan($run)->assertSuccessful();
-        $this->artisan($run)->assertSuccessful();
+        $this->pendingCommand($run)->assertSuccessful();
+        $this->pendingCommand($run)->assertSuccessful();
         $this->http->assertSentCount(2);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-26', 'acknowledged' => 1]);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-27', 'acknowledged' => 0, 'lease' => null]);
         $this->travel(1)->day();
-        $this->artisan($run)->assertSuccessful();
+        $this->pendingCommand($run)->assertSuccessful();
         $this->http->assertSentCount(3);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => '2026-12-27', 'acknowledged' => 1]);
     }
@@ -306,20 +306,20 @@ final class ProductionTest extends DatabaseTestCase
         $day = Contract::earliest();
         config(['insights.send_enabled' => false]);
         $reports->record('example.org', $day);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseHas('amyla_insights_days', ['revision' => 1, 'acknowledged' => 0]);
 
         config(['insights.enabled' => false, 'insights.send_enabled' => true]);
         $reports->record('example.org', $day);
-        $this->artisan('insights:send')->assertSuccessful();
-        $this->artisan('insights:status')
+        $this->pendingCommand('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:status')
             ->expectsOutput('Capture: disabled')
             ->expectsOutput('Delivery configured: no')
             ->expectsTable(['Site', 'UTC day', 'Revision', 'State'], [['example.org', $day, 1, 'due']])
             ->assertSuccessful();
         $this->http->assertNothingSent();
         $this->travel(1)->day();
-        $this->artisan('insights:prune')->assertSuccessful();
+        $this->pendingCommand('insights:prune')->assertSuccessful();
         $this->assertDatabaseEmpty('amyla_insights_days');
     }
 
@@ -332,15 +332,15 @@ final class ProductionTest extends DatabaseTestCase
             $this->assertFalse(Insights::enabled());
             $this->assertFalse(app(Transport::class)->ready());
             $reports->record('example.org', $this->sample()['date']);
-            $this->artisan('insights:send')->assertSuccessful();
-            $this->artisan('insights:status')
+            $this->pendingCommand('insights:send')->assertSuccessful();
+            $this->pendingCommand('insights:status')
                 ->expectsOutput('Disable capture and delivery, remove insights.live_enabled from published configuration and rebuild the config cache.')
                 ->assertSuccessful();
         }
         $this->http->assertNothingSent();
         $this->assertDatabaseCount('amyla_insights_days', 1);
         $this->travel(1)->day();
-        $this->artisan('insights:prune')->assertSuccessful();
+        $this->pendingCommand('insights:prune')->assertSuccessful();
         $this->assertDatabaseEmpty('amyla_insights_days');
     }
 
@@ -356,18 +356,18 @@ final class ProductionTest extends DatabaseTestCase
                 : Http::response(['status' => 'duplicate']);
         });
         app(DailyReports::class)->record('example.org', $day);
-        $this->artisan('insights:send')->expectsOutput("example.org $day retry")
+        $this->pendingCommand('insights:send')->expectsOutput("example.org $day retry")
             ->doesntExpectOutputToContain($this->token)->assertFailed();
         $this->assertDatabaseHas('amyla_insights_days', ['lease' => null, 'revision' => 1, 'acknowledged' => 0, 'failures' => 1]);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertCount(1, $bodies);
         $this->travel(5)->minutes();
         config(['insights.send_enabled' => false]);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertCount(1, $bodies);
         config(['insights.send_enabled' => true]);
-        $this->artisan('insights:send')->expectsOutput("example.org $day duplicate")->assertSuccessful();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutput("example.org $day duplicate")->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertCount(2, $bodies);
         $this->assertSame($bodies[0], $bodies[1]);
         $this->assertDatabaseHas('amyla_insights_days', ['revision' => 1, 'acknowledged' => 1, 'failures' => 0]);
@@ -384,16 +384,16 @@ final class ProductionTest extends DatabaseTestCase
         $this->app['env'] = 'production';
         config(['app.env' => 'production']);
         $reports->record('example.org', $day);
-        $this->artisan('insights:status')
+        $this->pendingCommand('insights:status')
             ->expectsTable(['Site', 'UTC day', 'Revision', 'State'], [['example.org', $day, 1, 'due']])
             ->doesntExpectOutputToContain($this->token)->assertSuccessful();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->http->assertSentCount(1);
         $this->assertDatabaseHas('amyla_insights_days', ['environment' => 'production', 'acknowledged' => 1]);
         $this->assertDatabaseHas('amyla_insights_days', ['environment' => 'testing', 'acknowledged' => 0]);
         $this->travel(1)->day();
         config(['insights.enabled' => false, 'insights.send_enabled' => false]);
-        $this->artisan('insights:prune')->assertSuccessful();
+        $this->pendingCommand('insights:prune')->assertSuccessful();
         $this->assertDatabaseCount('amyla_insights_days', 1);
         $this->assertDatabaseHas('amyla_insights_days', ['environment' => 'testing']);
     }
@@ -408,12 +408,12 @@ final class ProductionTest extends DatabaseTestCase
         $retained = Contract::earliest();
         $reports->record('example.org', $retained);
         putenv(self::SECRET);
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->assertDatabaseMissing('amyla_insights_days', ['day' => $expired]);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => $retained, 'acknowledged' => 0]);
         $this->http->assertNothingSent();
         putenv(self::SECRET.'='.$this->token);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->http->assertSentCount(1);
         $this->assertDatabaseHas('amyla_insights_days', ['day' => $retained, 'acknowledged' => 1]);
     }
@@ -425,7 +425,7 @@ final class ProductionTest extends DatabaseTestCase
         foreach (Contract::sites() as $site) {
             app(DailyReports::class)->record($site, $day);
         }
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->http->assertSentCount(1);
         $this->assertDatabaseHas('amyla_insights_days', ['site' => 'example.com', 'blocked' => 'rejected']);
         $this->assertDatabaseHas('amyla_insights_days', ['site' => 'example.org', 'blocked' => null, 'lease' => null]);

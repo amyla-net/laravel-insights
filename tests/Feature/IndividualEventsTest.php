@@ -72,9 +72,9 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->assertSame(['pageview', 'tablet', 'safari', 18, false], array_map(fn ($key) => $event[$key], ['type', 'device', 'browser', 'major', 'automated']));
         $this->assertDoesNotMatchRegularExpression('/private|Mozilla|8\.8\.8\.8|person|secret/', json_encode($event));
         $this->assertDatabaseCount('amyla_insights_days', 0);
-        $this->artisan('insights:status')->expectsOutputToContain('Pending events: 1')->assertSuccessful();
+        $this->pendingCommand('insights:status')->expectsOutputToContain('Pending events: 1')->assertSuccessful();
         Http::fake(fn () => Http::response(['acknowledged' => [$event['id']]]));
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSent(fn (Request $request) => $request->url() === 'http://127.0.0.1:8001/api/v4/apps/example-site/analytics/events'
             && $request['meta']['heartbeat'] === false
             && ! isset($request['meta']['scheduled_at'])
@@ -197,12 +197,12 @@ final class IndividualEventsTest extends DatabaseTestCase
             ->push(['acknowledged' => [$second]], 409)
             ->push(['acknowledged' => [$second]]);
         foreach ([2, 1, 1, 1, 1] as $pending) {
-            $this->artisan('insights:send')->assertFailed();
+            $this->pendingCommand('insights:send')->assertFailed();
             $this->assertDatabaseCount(EventOutbox::TABLE, $pending);
             $this->travel(2)->hours();
         }
         $this->assertSame([$second], array_column($this->events(), 'id'));
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 
@@ -233,11 +233,11 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('outside', $sites[16]);
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(2);
         $this->assertSame(['eleventh', 'last'], Http::recorded()->map(fn ($pair) => $pair[0]['events'][0]['name'])->all());
         $this->assertSame(['outside'], array_column($this->events(), 'name'));
-        $this->artisan('insights:send --group=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1')->assertSuccessful();
         Http::assertSentCount(2);
     }
 
@@ -246,7 +246,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->appendEvents('example.org', 50);
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
-        $this->artisan('insights:send --group=1 --limit=1')->assertSuccessful();
+        $this->pendingCommand('insights:send --group=1 --limit=1')->assertSuccessful();
         Http::assertSentCount(1);
         $this->assertCount(50, Http::recorded()[0][0]['events']);
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
@@ -264,7 +264,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('single', 'c.example.org');
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
-        $this->artisan("insights:send --group=1 --limit=$limit")->assertSuccessful();
+        $this->pendingCommand("insights:send --group=1 --limit=$limit")->assertSuccessful();
         Http::assertSentCount($limit);
         $this->assertSame('c.example.org', Http::recorded()[1][0]['site']);
         $this->assertSame($pending, array_column($this->events(), 'name'));
@@ -288,7 +288,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('rolled.back', 'example.org');
         DB::rollBack();
         config(['insights.send_enabled' => false]);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertSame(['before'], array_column($this->events(), 'name'));
     }
 
@@ -300,7 +300,7 @@ final class IndividualEventsTest extends DatabaseTestCase
 
             return Http::response(['acknowledged' => [$request['events'][0]['id']]]);
         });
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 1);
     }
 
@@ -312,17 +312,17 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('first', 'example.org');
         $id = $this->events()[0]['id'];
         Http::fakeSequence()->push([], 429, ['Retry-After' => '900'])->push(['acknowledged' => [$id]]);
-        $this->artisan('insights:dispatch 1')->assertFailed();
+        $this->pendingCommand('insights:dispatch 1')->assertFailed();
         Insights::recordEvent('new', 'example.com');
         $this->travelTo('2026-12-29 10:02:00 UTC');
-        $this->artisan('insights:dispatch 2')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 2')->assertSuccessful();
         $this->travelTo('2026-12-29 10:15:59 UTC');
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(1);
         $this->assertDatabaseCount(EventOutbox::TABLE, 2);
 
         $this->travel(1)->second();
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertSame('10:16:48', now('UTC')->format('H:i:s'));
         Http::assertSentCount(2);
         $this->assertSame($id, Http::recorded()[1][0]['events'][0]['id']);
@@ -339,12 +339,12 @@ final class IndividualEventsTest extends DatabaseTestCase
         Http::fake(fn ($request) => Http::recorded()->isEmpty()
             ? Http::response([], 503)
             : Http::response(['acknowledged' => array_column($request['events'], 'id')]));
-        $this->artisan('insights:dispatch 1')->assertFailed();
+        $this->pendingCommand('insights:dispatch 1')->assertFailed();
         for ($i = 0; $i < 2000; $i++) {
             Insights::recordEvent('new', 'example.org');
         }
         $this->travelTo('2026-12-29 10:16:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertSentCount(4);
         $this->assertCount(1000, Http::recorded()[1][0]['events']);
         $this->assertSame([$id], array_column(Http::recorded()[2][0]['events'], 'id'));
@@ -361,11 +361,11 @@ final class IndividualEventsTest extends DatabaseTestCase
         $ids = array_column($this->events(), 'id');
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertSentCount(16);
         $this->assertSame([$ids[16000]], array_column($this->events(), 'id'));
         $this->travelTo('2026-12-29 10:16:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
         $this->assertSame($ids, Http::recorded()->flatMap(fn ($pair) => array_column($pair[0]['events'], 'id'))->all());
     }
@@ -387,7 +387,7 @@ final class IndividualEventsTest extends DatabaseTestCase
             return Http::response(['acknowledged' => array_column($request['events'], 'id')]);
         });
 
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertSame([
             [$sites[0], '10:01:06'], [$sites[1], '10:01:30'], [$sites[2], '10:01:54'],
         ], $starts);
@@ -408,7 +408,7 @@ final class IndividualEventsTest extends DatabaseTestCase
 
         $extra = [];
         foreach ([0, 16] as $start) {
-            $this->artisan('insights:dispatch 1')->assertSuccessful();
+            $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
             $sent = Http::recorded()->slice($start)->map(fn ($pair) => $pair[0]['site'])->values()->all();
             $this->assertSame([...$sites, ...$sites, ...$sites, ...$sites, ...$sites], array_slice($sent, 0, 15));
             $extra[] = $sent[15];
@@ -433,11 +433,11 @@ final class IndividualEventsTest extends DatabaseTestCase
             return Http::response(['acknowledged' => array_column($request['events'], 'id')]);
         });
 
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertSentCount(3);
         $this->assertDatabaseHas(EventOutbox::TABLE, ['site' => $sites[3], 'lease' => null, 'failures' => 0]);
         $this->travelTo('2026-12-29 10:16:00 UTC');
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertSame($sites[3], Http::recorded()[3][0]['site']);
         Sleep::assertSequence([Sleep::sleep(6), Sleep::sleep(9)]);
     }
@@ -462,7 +462,7 @@ final class IndividualEventsTest extends DatabaseTestCase
             $this->appendEvents($sites[0], 100);
             $this->appendEvents($sites[1], 1);
             $this->appendEvents($sites[2], 1);
-            $this->artisan('insights:dispatch 1')->assertSuccessful();
+            $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         }
         Http::assertSentCount(6);
         $this->assertCount(100, Http::recorded()[0][0]['events']);
@@ -479,17 +479,17 @@ final class IndividualEventsTest extends DatabaseTestCase
         $this->appendEvents('example.com', 5000);
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
 
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->travelTo('2026-12-29 10:02:00 UTC');
-        $this->artisan('insights:dispatch 2')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 2')->assertSuccessful();
         Http::assertSentCount(20);
         $this->travelTo('2026-12-29 10:02:47 UTC');
-        $this->artisan('insights:send')->expectsOutputToContain('Unsent data remains pending')->assertSuccessful();
+        $this->pendingCommand('insights:send')->expectsOutputToContain('Unsent data remains pending')->assertSuccessful();
         Http::assertSentCount(20);
         $this->assertSame(1000, DB::table(EventOutbox::TABLE)->whereNull('lease')->where('available_at', 0)->where('failures', 0)->count());
 
         $this->travel(1)->second();
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Http::assertSentCount(21);
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
@@ -507,7 +507,7 @@ final class IndividualEventsTest extends DatabaseTestCase
             $this->get('https://example.org/article/test')->assertOk();
         });
         Http::fake(fn ($r) => Http::response(['acknowledged' => array_column($r['events'], 'id')]));
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         $this->assertSame('10:01:48', now('UTC')->format('H:i:s'));
         Http::assertSentCount(1);
         Http::assertSent(fn (Request $request) => $request['site'] === 'example.org'
@@ -523,15 +523,15 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('signup', 'example.org');
         $id = $this->events()[0]['id'];
         Http::fake(fn () => Http::response(['acknowledged' => [$id]]));
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Sleep::assertNeverSlept();
         $this->travelTo('2026-12-29 10:16:00 UTC');
         Sleep::whenFakingSleep(fn () => $this->travel(60)->seconds());
-        $this->artisan('insights:dispatch 1')->assertSuccessful();
+        $this->pendingCommand('insights:dispatch 1')->assertSuccessful();
         Http::assertNothingSent();
         $this->assertDatabaseHas(EventOutbox::TABLE, ['event_id' => $id, 'lease' => null, 'failures' => 0]);
 
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         Sleep::assertSleptTimes(1);
         Http::assertSentCount(1);
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
@@ -545,7 +545,7 @@ final class IndividualEventsTest extends DatabaseTestCase
         Insights::recordEvent('signup', 'site-02.example.org');
         Insights::recordEvent('signup', 'example.org');
         Http::fakeSequence()->push([], 429, ['Retry-After' => '600']);
-        $this->artisan('insights:dispatch 1')->assertFailed();
+        $this->pendingCommand('insights:dispatch 1')->assertFailed();
         Http::assertSentCount(1);
         $this->assertDatabaseHas(EventOutbox::TABLE, ['site' => 'site-02.example.org', 'failures' => 1]);
         $this->assertDatabaseHas(EventOutbox::TABLE, ['site' => 'example.org', 'lease' => null, 'failures' => 0]);

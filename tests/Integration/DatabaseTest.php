@@ -196,7 +196,7 @@ final class DatabaseTest extends IntegrationTestCase
             $this->assertDatabaseCount(EventOutbox::TABLE, 3);
             $this->assertSame(3, DB::table(EventOutbox::TABLE)->whereNull('lease')->where('available_at', 0)->where('failures', 0)->count());
             $this->travel(60)->seconds();
-            $this->artisan('insights:send')->assertSuccessful();
+            $this->pendingCommand('insights:send')->assertSuccessful();
             Http::assertSentCount(3);
             $this->assertDatabaseCount(EventOutbox::TABLE, 0);
         } finally {

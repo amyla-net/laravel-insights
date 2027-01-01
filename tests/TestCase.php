@@ -6,6 +6,7 @@ namespace Tests;
 
 use Amyla\Insights\InsightsServiceProvider;
 use Illuminate\Support\Facades\Date;
+use Illuminate\Testing\PendingCommand;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Tests\Fixtures\CountryDatabase;
 
@@ -42,6 +43,14 @@ abstract class TestCase extends Orchestra
             'database' => ':memory:',
             'prefix' => '',
         ]);
+    }
+
+    protected function pendingCommand(string $command): PendingCommand
+    {
+        $pending = $this->artisan($command);
+        $this->assertInstanceOf(PendingCommand::class, $pending);
+
+        return $pending;
     }
 
     protected function useCountryDatabase(): void

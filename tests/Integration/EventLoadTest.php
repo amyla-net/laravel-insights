@@ -48,10 +48,10 @@ final class EventLoadTest extends TestCase
         $target = (intdiv(now('UTC')->timestamp, 900) - 1) * 900 + $offset;
         $slot = intdiv($offset, 60);
         $this->travelTo(now('UTC')->setTimestamp($target - 21600));
-        $this->artisan("insights:dispatch $slot")->assertSuccessful();
+        $this->pendingCommand("insights:dispatch $slot")->assertSuccessful();
         $this->assertSame($target, DeliveryRun::heartbeatAt($site, $target));
         $this->travelTo(now('UTC')->setTimestamp($target));
-        $this->artisan("insights:dispatch $slot")->assertSuccessful();
+        $this->pendingCommand("insights:dispatch $slot")->assertSuccessful();
         $this->assertSame($target + 21600, DeliveryRun::heartbeatAt($site, $target));
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }

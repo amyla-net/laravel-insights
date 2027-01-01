@@ -60,10 +60,10 @@ final class PaymentsTest extends DatabaseTestCase
         $this->assertTrue(Insights::revenue('order.refunded', 100, 'EUR', 'example.org'));
         $event = $this->events()[0];
         Http::fakeSequence()->pushStatus(503)->push(['acknowledged' => [$event['id']]]);
-        $this->artisan('insights:send')->assertFailed();
+        $this->pendingCommand('insights:send')->assertFailed();
         $this->travel(2)->minutes();
         config(['insights.commerce_since' => []]);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
         foreach (Http::recorded() as [$request]) {
             $this->assertSame([$event], $request['events']);

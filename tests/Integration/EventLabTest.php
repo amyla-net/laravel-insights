@@ -43,7 +43,7 @@ final class EventLabTest extends DatabaseTestCase
         $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', $site));
         $this->assertTrue(Insights::revenue('order.refunded', 23, 'EUR', $site));
         $this->assertDatabaseCount(EventOutbox::TABLE, 3);
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 
@@ -61,7 +61,7 @@ final class EventLabTest extends DatabaseTestCase
         // Model a crash after the HTTP reply and before local settlement.
         $this->assertSame([$event['id']], $transport->sendEvents($site, [$event]));
         $this->assertSame([], $transport->sendEvents($site, [array_replace($event, ['country' => 'FR'])]));
-        $this->artisan('insights:send')->assertSuccessful();
+        $this->pendingCommand('insights:send')->assertSuccessful();
         $this->assertDatabaseCount(EventOutbox::TABLE, 0);
     }
 }
